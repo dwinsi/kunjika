@@ -1,11 +1,10 @@
 package com.kunjika.app.core.qr
 
-import android.util.Base64
+import com.kunjika.app.core.security.KeyDerivation
 import java.security.SecureRandom
+import java.util.Base64
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -17,30 +16,33 @@ object QrEncryptionManager {
     private const val TAG_LENGTH = 128
     private const val IV_SIZE = 12
     private const val SALT_SIZE = 16
-    // The transfer code has 16 random decimal digits (~53 bits). This KDF cost
-    // makes offline guessing expensive; use ECDH for future protocol revisions.
-    private const val ITERATIONS = 600000
-    private const val KEY_LENGTH = 256
+    private const val ITERATIONS = 600_000
     private const val SEPARATOR = "]"
 
     /**
      * Encrypts a payload string using a 16-digit random transfer code and random salt.
      */
     fun encrypt(payload: String, transferCode: String): String {
-        require(transferCode.length == 16 && transferCode.all(Char::isDigit)) { "Transfer code must contain exactly 16 digits" }
-        val salt = ByteArray(SALT_SIZE).apply { SecureRandom().nextBytes(this) }
-        val key = deriveKey(transferCode, salt, ITERATIONS)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        val iv = ByteArray(IV_SIZE).apply { SecureRandom().nextBytes(this) }
-        
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_LENGTH, iv))
-        val encrypted = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
-        
-        val ivBase64 = Base64.encodeToString(iv, Base64.NO_WRAP)
-        val saltBase64 = Base64.encodeToString(salt, Base64.NO_WRAP)
-        val encryptedBase64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
-        
-        return "$ivBase64$SEPARATOR$saltBase64$SEPARATOR$ITERATIONS$SEPARATOR$encryptedBase64"
+        require(transferCode.length == 16 && transferCode.all(Char::isDigit)) {
+            "Transfer code must contain exactly 16 digits"
+        }
+        val salt = KeyDerivation.generateRandomBytes(SALT_SIZE)
+        val iv = KeyDerivation.generateRandomBytes(IV_SIZE)
+        val keyBytes = deriveKeyBytes(transferCode, salt, ITERATIONS)
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, ALGORITHM), GCMParameterSpec(TAG_LENGTH, iv))
+            val encrypted = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
+
+            val encoder = Base64.getEncoder()
+            val ivBase64 = encoder.encodeToString(iv)
+            val saltBase64 = encoder.encodeToString(salt)
+            val encryptedBase64 = encoder.encodeToString(encrypted)
+
+            "$ivBase64$SEPARATOR$saltBase64$SEPARATOR$ITERATIONS$SEPARATOR$encryptedBase64"
+        } finally {
+            keyBytes.fill(0)
+        }
     }
 
     /**
@@ -52,29 +54,35 @@ object QrEncryptionManager {
             val parts = encryptedData.split(SEPARATOR)
             if (parts.size != 4) return null
             val iterations = parts[2].toIntOrNull()?.takeIf { it == ITERATIONS } ?: return null
-            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-            val salt = Base64.decode(parts[1], Base64.NO_WRAP)
-            val cipherText = Base64.decode(parts[3], Base64.NO_WRAP)
+            val decoder = Base64.getDecoder()
+            val iv = decoder.decode(parts[0])
+            val salt = decoder.decode(parts[1])
+            val cipherText = decoder.decode(parts[3])
             if (iv.size != IV_SIZE || salt.size != SALT_SIZE || cipherText.size < TAG_LENGTH / 8) return null
-            val key = deriveKey(transferCode, salt, iterations)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_LENGTH, iv))
-            
-            val decrypted = cipher.doFinal(cipherText)
-            String(decrypted, Charsets.UTF_8)
-        } catch (e: Exception) {
+
+            val keyBytes = deriveKeyBytes(transferCode, salt, iterations)
+            try {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, ALGORITHM), GCMParameterSpec(TAG_LENGTH, iv))
+                val decrypted = cipher.doFinal(cipherText)
+                try {
+                    String(decrypted, Charsets.UTF_8)
+                } finally {
+                    decrypted.fill(0)
+                }
+            } finally {
+                keyBytes.fill(0)
+            }
+        } catch (_: Exception) {
             null
         }
     }
 
-    private fun deriveKey(transferCode: String, salt: ByteArray, iterations: Int = ITERATIONS): SecretKeySpec {
+    private fun deriveKeyBytes(transferCode: String, salt: ByteArray, iterations: Int = ITERATIONS): ByteArray {
         val passwordChars = transferCode.toCharArray()
-        val spec = PBEKeySpec(passwordChars, salt, iterations, KEY_LENGTH)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         return try {
-            SecretKeySpec(factory.generateSecret(spec).encoded, ALGORITHM)
+            KeyDerivation.derivePbkdf2(passwordChars, salt, iterations)
         } finally {
-            spec.clearPassword()
             passwordChars.fill('\u0000')
         }
     }
@@ -84,7 +92,7 @@ object QrEncryptionManager {
      */
     fun generateTransferCode(): String {
         val random = SecureRandom()
-        val code = StringBuilder()
+        val code = StringBuilder(16)
         repeat(16) {
             code.append(random.nextInt(10))
         }

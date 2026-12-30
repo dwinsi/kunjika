@@ -1,13 +1,28 @@
 #  Kunjika Release Notes
 
-[![Version](https://img.shields.io/badge/version-1.9.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](RELEASE_NOTES.md)
+[![Version](https://img.shields.io/badge/version-2.0.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](RELEASE_NOTES.md)
 [![Theme](https://img.shields.io/badge/theme-Obsidian%20Gold%20%26%20Midnight%20Indigo-F59E0B?style=flat-square&labelColor=1E1B4B&color=F59E0B)](docs/features.md)
 [![Target SDK](https://img.shields.io/badge/target%20SDK-36-818CF8?style=flat-square&labelColor=1E1B4B&color=818CF8)](https://developer.android.com)
 [![Platform](https://img.shields.io/badge/min%20Android-8.0%20(API%2026)-34D399?style=flat-square&labelColor=064E3B&color=34D399)](README.md)
 
 > This changelog follows the repository source version. Play Store rollout availability may differ by track. See [security.md](docs/security.md) for current implementation details and limitations.
 
-## v1.9.0 (Current Source Version) - October 19, 2026
+## v2.0.0 (Current Source Version) - December 2026
+
+### Cryptographic Hardening & Key Binding
+- **Master-Credential-Bound Vault Encryption**: The SQLCipher database passphrase and 256-bit field encryption key are now bundled and wrapped using **Argon2id** (19 MiB, 3 iterations) + AES-256-GCM under the user's Master PIN or alphanumeric Master Passphrase. Existing v1.x installs migrate transparently on first unlock.
+- **Deferred Database Opening**: `AppDatabase` is no longer opened on cold app launch prior to authentication and is closed with in-memory keys zeroized on lock.
+- **Hardware-Verified Biometric Unwrapping**: Biometric unlock now strictly requires `BIOMETRIC_STRONG` (Class 3) and cryptographically unwraps the stored vault key material via `BiometricPrompt.CryptoObject` (with automatic recovery on biometric enrollment invalidation).
+- **Field-Encrypted Notes & Argon2id Backups**: Vault notes and generator history are now field-encrypted with AAD-bound AES-256-GCM, and portable backups default to format v3 (**Argon2id** + AES-256-GCM, backward compatible with v1/v2 PBKDF2 backups).
+- **Verified Master Credential Changes**: Changing the Master PIN/Passphrase now requires verifying the current credential, re-wraps the vault key under a fresh Argon2id salt, and invalidates prior biometric blobs for clean re-enrollment.
+
+### Duress Mode Isolation, High-Security Entries & Autofill
+- **Strict Duress / Decoy Mode Isolation**: Entering the Duress PIN never opens the real SQLCipher database, blocks Autofill from serving real passwords, isolates Security Audit and Audit Ledger views, and exports only decoy records.
+- **Enforced High-Security Entries**: Entries marked High-Security now enforce step-up biometric or Master PIN/Passphrase verification on reveal, copy, and quick-copy, and are excluded from silent Autofill.
+- **Upgraded Android Autofill**: Added native Android app `packageName` matching, locked-vault unlock trampoline (`AutofillAuthActivity`), and `SaveInfo` / `onSaveRequest` support for saving new logins.
+- **Reduced Attack Surface**: Removed client-only Google Play Integrity token requests, removed unencrypted local SQLCipher key PDF generation, removed unused deprecated `androidx.security:security-crypto`, and expanded the automated unit test suite.
+
+## v1.9.0 - October 19, 2026
 
 ### Web Drop Reliability
 - Added the Web Companion URL to the phone's Web Drop scanner screen.

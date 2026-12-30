@@ -10,10 +10,12 @@ import com.kunjika.app.core.generator.PasswordStrengthEvaluator
 import com.kunjika.app.core.generator.StrengthResult
 import com.kunjika.app.data.repository.DecryptedHistoryItem
 import com.kunjika.app.data.repository.HistoryRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.security.SecureRandom
@@ -49,13 +51,21 @@ data class GeneratorUiState(
     val isConfigValid: Boolean = true
 )
 
-class GeneratorViewModel(private val historyRepository: HistoryRepository) : ViewModel() {
+@OptIn(ExperimentalCoroutinesApi::class)
+class GeneratorViewModel(initialRepository: HistoryRepository = HistoryRepository(null)) : ViewModel() {
+
+    private val historyRepositoryFlow = MutableStateFlow(initialRepository)
 
     private val _uiState = MutableStateFlow(GeneratorUiState())
     val uiState: StateFlow<GeneratorUiState> = _uiState.asStateFlow()
 
-    val history: StateFlow<List<DecryptedHistoryItem>> = historyRepository.recentHistory
+    val history: StateFlow<List<DecryptedHistoryItem>> = historyRepositoryFlow
+        .flatMapLatest { repo -> repo.recentHistory }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun attachHistoryRepository(repository: HistoryRepository) {
+        historyRepositoryFlow.value = repository
+    }
 
     fun generateTotpSecret(): String {
         val base32Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
@@ -198,7 +208,7 @@ class GeneratorViewModel(private val historyRepository: HistoryRepository) : Vie
 
         if (newPassword.isNotEmpty() && state.mode != GeneratorMode.TOTP) {
             viewModelScope.launch {
-                historyRepository.addHistory(newPassword, state.mode.name)
+                historyRepositoryFlow.value.addHistory(newPassword, state.mode.name)
             }
         }
 
@@ -212,7 +222,7 @@ class GeneratorViewModel(private val historyRepository: HistoryRepository) : Vie
 
     fun clearHistory() {
         viewModelScope.launch {
-            historyRepository.clearHistory()
+            historyRepositoryFlow.value.clearHistory()
         }
     }
 }

@@ -1,46 +1,61 @@
 package com.kunjika.app.core.security
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Manages a KeyStore key that is specifically tied to biometric authentication.
- * This key requires the user to authenticate before it can be used to initialize a Cipher.
+ * Manages a KeyStore AES-256-GCM key bound to strong biometric authentication.
+ *
+ * The key wraps/unwraps the serialized [VaultKeyMaterial] so biometric unlock
+ * performs genuine hardware-verified cryptographic decryption.
  */
 object BiometricKeyManager {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val BIOMETRIC_KEY_ALIAS = "KunjikaBiometricKey"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
-    init {
-        initBiometricKey()
-    }
-
-    private fun initBiometricKey() {
+    private fun ensureBiometricKey() {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         if (!keyStore.containsAlias(BIOMETRIC_KEY_ALIAS)) {
-            val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-            val keyGenParameterSpec = KeyGenParameterSpec.Builder(
-                BIOMETRIC_KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setUserAuthenticationRequired(true) // CRITICAL: This binds the key to biometrics
-                .setInvalidatedByBiometricEnrollment(true) // Invalidate key if new fingerprint is added
-                .build()
+            generateBiometricKey()
+        }
+    }
 
-            keyGenerator.init(keyGenParameterSpec)
-            keyGenerator.generateKey()
+    private fun generateBiometricKey() {
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val keyGenParameterSpec = KeyGenParameterSpec.Builder(
+            BIOMETRIC_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+            .build()
+
+        keyGenerator.init(keyGenParameterSpec)
+        keyGenerator.generateKey()
+    }
+
+    fun resetBiometricKey() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(BIOMETRIC_KEY_ALIAS)) {
+                keyStore.deleteEntry(BIOMETRIC_KEY_ALIAS)
+            }
+            generateBiometricKey()
         }
     }
 
     private fun getSecretKey(): SecretKey {
+        ensureBiometricKey()
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val entry = keyStore.getEntry(BIOMETRIC_KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
             ?: throw IllegalStateException("Biometric key not found in AndroidKeyStore")
@@ -48,23 +63,29 @@ object BiometricKeyManager {
     }
 
     /**
-     * Returns a Cipher initialized for encryption. 
-     * This Cipher will be passed to BiometricPrompt.CryptoObject.
+     * Returns an encryption [Cipher] for wrapping [VaultKeyMaterial] via BiometricPrompt.CryptoObject.
+     * Automatically regenerates the key if previous biometrics were invalidated.
      */
     fun getEncryptionCipher(): Cipher {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getSecretKey())
-        return cipher
+        return try {
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.ENCRYPT_MODE, getSecretKey())
+            }
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            resetBiometricKey()
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.ENCRYPT_MODE, getSecretKey())
+            }
+        }
     }
 
     /**
-     * In a real app, you would use this Cipher to actually encrypt/decrypt a small piece of data 
-     * (like the Master PIN or a session token) after successful biometric auth.
-     * For this implementation, we use the successful initialization of the Cipher as proof of hardware auth.
+     * Returns a decryption [Cipher] for unwrapping [VaultKeyMaterial] via BiometricPrompt.CryptoObject.
+     * Throws [KeyPermanentlyInvalidatedException] if new biometrics were enrolled since wrapping.
      */
     fun getDecryptionCipher(iv: ByteArray): Cipher {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        val spec = javax.crypto.spec.GCMParameterSpec(128, iv)
+        val spec = GCMParameterSpec(128, iv)
         cipher.init(Cipher.DECRYPT_MODE, getSecretKey(), spec)
         return cipher
     }

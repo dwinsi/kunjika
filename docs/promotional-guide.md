@@ -6,7 +6,7 @@
 
 **Local-first vault. No Kunjika account or cloud sync required.**
 
-Kunjika combines an encrypted on-device vault, password and passphrase generation, Android Autofill, TOTP codes, encrypted backups, encrypted QR transfer, and Bluetooth Web Drop. The Android app manifest removes the `INTERNET` permission. The app can request a Play Integrity token through Google Play services, but this project has no backend to verify a trusted verdict.
+Kunjika combines an encrypted on-device vault, password and passphrase generation, Android Autofill (web domains, native apps, unlock prompts, and save support), TOTP codes, Argon2id encrypted backups, encrypted QR transfer, and Bluetooth Web Drop. The Android app manifest removes `INTERNET` and `ACCESS_NETWORK_STATE`, and v2.0.0 includes zero analytics or Play Integrity network calls.
 
 Describe Kunjika as an alternative for users who prefer local storage and user-initiated transfers. Avoid implying that cloud password managers are inherently insecure or that Kunjika is more secure than named competitors. Different products make different tradeoffs around synchronization, recovery, convenience, and trust.
 
@@ -20,7 +20,7 @@ Describe Kunjika as an alternative for users who prefer local storage and user-i
 | Use authenticator codes | Store TOTP secrets with entries and generate rotating codes. Keeping both factors together is convenient, while separate apps provide more separation. |
 | Transfer between Android phones | Use encrypted QR transfer with a random 16-digit code. Keep the code separate from the QR. |
 | Transfer a selected login to a computer | Use Web Drop over Bluetooth after comparing the session codes and approving the send on the phone. |
-| Back up or migrate a vault | Export an encrypted backup protected by a passphrase and import it on another device. The local database recovery PDF is not a portable vault backup. |
+| Back up or migrate a vault | Export an Argon2id + AES-256-GCM encrypted backup protected by a passphrase and import it on another device. |
 | Review password habits | Scan for weak, reused, aging, and entries without TOTP coverage. These are advisory checks. |
 
 ## Web Drop: explain the flow honestly
@@ -34,11 +34,11 @@ The companion page is hosted remotely and is mutable. The browser must decrypt t
 Use precise language:
 - Say “local-first” and “no Kunjika account or cloud sync,” not “air-gapped” or “100% offline.”
 - The app manifest removes Android's `INTERNET` permission. Selected data can still be copied, exported, autofilled, or transferred.
-- SQLCipher encrypts the local database with a random passphrase wrapped by Android Keystore. Password and TOTP-secret fields also use AES-GCM; other metadata is protected by database encryption rather than individual field encryption.
-- Android Keystore hardware backing varies by device. The master PIN is an app access gate, not the SQLCipher database key.
-- Root and emulator checks are heuristics. The local signed audit chain can detect some edits, but it is not immutable and cannot guarantee detection of deletion or rollback.
-- `FLAG_SECURE` blocks ordinary screenshots and recents previews, but cannot prevent every capture method or protect a compromised operating system.
-- A Duress PIN opens a decoy view. Do not promise that it can defeat coercion or forensic access.
+- SQLCipher and field-level AES-256-GCM encryption (passwords, TOTP secrets, and notes) are bound to a random vault key bundle wrapped under the user's Master PIN/Passphrase via **Argon2id**, with optional `BIOMETRIC_STRONG` Android Keystore hardware unwrapping.
+- The encrypted database is opened only after Master authentication and closed with keys zeroized on lock. Android Keystore hardware backing varies by device.
+- Root and emulator checks are local heuristics. The local signed audit chain can detect some edits, but it is not immutable and cannot guarantee detection of deletion or rollback.
+- `FLAG_SECURE`, tapjacking touch filtering, and `ACCESSIBILITY_DATA_SENSITIVE_YES` mitigate common capture paths, but cannot protect a compromised operating system.
+- A Duress PIN opens an isolated decoy view without opening the real database, isolating Audit, Ledger, Backup Export, and Autofill. Still, do not promise that it can defeat coercion or forensic access.
 
 For current cryptographic parameters and implementation details, refer to [the security guide](security.md) and [the feature guide](features.md).
 

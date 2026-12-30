@@ -1898,7 +1898,7 @@
                     <div class="privacy-highlight-icon"></div>
                     <div class="privacy-highlight-text">
                         <h4>No Direct App Internet Permission</h4>
-                        <p>The Android app manifest removes <code>android.permission.INTERNET</code>. Kunjika has no account or cloud-sync service. It can request a Play Integrity token through Google Play services, and users can share selected data through Bluetooth, QR, clipboard, Autofill, or exported files.</p>
+                        <p>The Android app manifest removes <code>android.permission.INTERNET</code> and <code>ACCESS_NETWORK_STATE</code>. Kunjika has no account, analytics, Play Integrity network call, or cloud-sync service. Users can still share selected data locally through Bluetooth, QR, clipboard, Autofill, or encrypted backup files.</p>
                     </div>
                 </div>
 
@@ -1912,8 +1912,8 @@
                         <p>You do not need a Kunjika account. Kunjika does not operate a cloud database or sync service. Keep an encrypted backup if you need to restore your vault.</p>
                     </div>
                     <div class="privacy-pillar-card">
-                        <h4>Encrypted Local Vault</h4>
-                        <p>The vault database is protected by SQLCipher. Password and TOTP-secret fields also use AES-GCM. Other metadata is protected by database encryption, and hardware backing varies by device.</p>
+                        <h4>Master-Bound Encrypted Local Vault</h4>
+                        <p>The SQLCipher database and field-level AES-256-GCM encryption (passwords, TOTP secrets, and notes) are bound to your Master PIN or Passphrase via <strong>Argon2id</strong>, with optional <code>BIOMETRIC_STRONG</code> hardware unwrapping. The database opens only after Master authentication.</p>
                     </div>
                 </div>
 
@@ -1941,7 +1941,7 @@
                     <h4 style="color: var(--gold-400);"> Clear & Grounded Security Boundaries</h4>
                     <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 8px;">
                         • <strong>Hardware Backing:</strong> Keystore hardware protection depends on your device.<br>
-                        • <strong>Access Gate:</strong> The Master PIN gates app access; it is not the database key. The SQLCipher passphrase is random and wrapped by Android Keystore.<br>
+                        • <strong>Master-Bound Keys:</strong> Your Master PIN or Passphrase wraps both the SQLCipher passphrase and field encryption key via Argon2id; the database is never opened before authentication and closes with keys wiped on lock.<br>
                         • <strong>Sharing:</strong> Web Drop, QR transfer, clipboard, Autofill, and export move selected data into another app, browser, file, or device.
                         • <strong>Browser:</strong> The hosted Web Companion page is mutable and is not independently authenticated. Use a trusted computer and browser.
                     </p>
@@ -2019,14 +2019,14 @@
                             <span class="item-icon"></span>
                             <div class="item-text">
                                 <h4>Local-First by Design</h4>
-                                <p>The app manifest removes <code>android.permission.INTERNET</code> and Kunjika does not provide cloud sync. Google Play services may handle an optional Play Integrity request; users can also share selected data through system integrations.</p>
+                                <p>The app manifest removes <code>android.permission.INTERNET</code> and Kunjika includes no cloud sync, analytics, or Play Integrity network calls; users control all local sharing and backups.</p>
                             </div>
                         </li>
                         <li class="item-row">
                             <span class="item-icon"></span>
                             <div class="item-text">
-                                <h4>Encrypted Local Vault</h4>
-                                <p>The SQLCipher database uses a random passphrase wrapped by Android Keystore. Password and TOTP-secret fields also use AES-GCM. Keystore hardware backing varies by device.</p>
+                                <h4>Master-Bound Encrypted Vault</h4>
+                                <p>SQLCipher and field-level AES-256-GCM (passwords, TOTP secrets, and notes) are bound to your Master PIN/Passphrase via Argon2id and optional <code>BIOMETRIC_STRONG</code> Android Keystore unwrapping.</p>
                             </div>
                         </li>
                         <li class="item-row">
@@ -2368,7 +2368,7 @@
                     <span class="faq-icon">▼</span>
                 </div>
                 <div class="faq-answer">
-                    Create an encrypted vault backup protected by a passphrase and store the file and passphrase safely and separately. Use the backup to restore your vault on another device. The local database recovery kit is for recovering that device's database and is not a replacement for a portable encrypted backup.
+                    Create an encrypted vault backup (Argon2id + AES-256-GCM) protected by a 12+ character passphrase and store the file and passphrase safely and separately. Use that backup to restore your vault on any Android device. Kunjika v2.0.0 removed unencrypted local key PDFs so raw keys are never written to disk.
                 </div>
             </div>
 
@@ -2388,7 +2388,7 @@
                     <span class="faq-icon">▼</span>
                 </div>
                 <div class="faq-answer">
-                    No. The Master PIN is the app's access gate. Biometric app access is optional on supported devices. In the current no-saved-PIN flow, a biometric prompt can open the app without verifying the Master PIN. Biometrics do not make a compromised device safe, and the PIN may exist temporarily in app memory during authentication.
+                    No. Unlock Kunjika with your Master PIN/Passphrase, or enroll hardware-verified <code>BIOMETRIC_STRONG</code> biometrics to cryptographically unwrap your vault key via Android Keystore <code>CryptoObject</code>. Biometrics do not make a compromised OS safe.
                 </div>
             </div>
 
@@ -2398,7 +2398,7 @@
                     <span class="faq-icon">▼</span>
                 </div>
                 <div class="faq-answer">
-                    You can mark selected entries as <strong>High Security</strong>. Depending on the action and device support, Kunjika may request biometric re-verification before revealing or copying a credential. This is an app-level check, not protection from a compromised operating system.
+                    You can mark selected entries as <strong>High Security</strong>. Revealing, copying, or quick-copying enforces step-up biometric verification—with a mandatory Master PIN/Passphrase fallback when biometrics aren't available—and excludes the entry from silent Autofill. This is an app-level check, not protection from a compromised operating system.
                 </div>
             </div>
 
@@ -2408,7 +2408,7 @@
                     <span class="faq-icon">▼</span>
                 </div>
                 <div class="faq-answer">
-                    The optional <strong>Duress PIN</strong> opens a decoy view with dummy entries. It is an app-level feature and cannot guarantee protection from a person with device access or a compromised operating system.
+                    The optional <strong>Duress PIN</strong> opens an isolated decoy view with dummy entries without ever opening your real SQLCipher database, isolating Autofill, Security Audit, Audit Ledger, and Backup Exports. It is an app-level feature and cannot guarantee protection from forensic access or a compromised operating system.
                 </div>
             </div>
 
@@ -2438,7 +2438,7 @@
                     <span class="faq-icon">▼</span>
                 </div>
                 <div class="faq-answer">
-                    The Android app manifest removes <code>android.permission.INTERNET</code>, and Kunjika does not provide cloud accounts or synchronization. The app can request a Play Integrity token through Google Play services. Users can also share selected data through Bluetooth, QR, clipboard, Autofill, and exported files. Review the privacy policy for details and limitations.
+                    The Android app manifest removes <code>android.permission.INTERNET</code> and <code>ACCESS_NETWORK_STATE</code>, and Kunjika includes no cloud accounts, analytics, or Play Integrity network calls. Users can still share selected data locally through Bluetooth, QR, clipboard, Autofill, and encrypted backups. Review the privacy policy for details and limitations.
                 </div>
             </div>
 

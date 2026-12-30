@@ -1,6 +1,6 @@
 #  Security Deep-Dive
 
-[![Version](https://img.shields.io/badge/version-1.9.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](../RELEASE_NOTES.md)
+[![Version](https://img.shields.io/badge/version-2.0.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](../RELEASE_NOTES.md)
 [![Theme](https://img.shields.io/badge/theme-Obsidian%20Gold%20%26%20Midnight%20Indigo-F59E0B?style=flat-square&labelColor=1E1B4B&color=F59E0B)](features.md)
 [![Encryption](https://img.shields.io/badge/encryption-SQLCipher%20%2B%20AES--GCM-F59E0B?style=flat-square&labelColor=1E1B4B&color=F59E0B)](security.md)
 [![Network](https://img.shields.io/badge/design-local--first-34D399?style=flat-square&labelColor=064E3B&color=34D399)](security.md)
@@ -31,19 +31,22 @@ Kunjika does not simply encrypt the database file; it encrypts every sensitive f
   }
 }}%%
 graph LR
-    P[Plaintext Data] --> E1[AES-256-GCM]
-    subgraph KS ["Android KeyStore (Hardware TEE/StrongBox)"]
-        K1[Hardware Master Key]
+    P[Plaintext Password / TOTP / Notes] --> E1[AES-256-GCM + AAD]
+    subgraph VK ["VaultKeyMaterial (Unwrapped in RAM, Zeroized on Lock)"]
+        FK[256-bit Field Key]
+        DBK[256-bit SQLCipher Passphrase]
     end
-    K1 --> E1
+    subgraph WRAP ["Key Wrapping (At Rest in DataStore)"]
+        MP[Master PIN / Passphrase] --> A2[Argon2id KEK]
+        A2 --> ENV[AES-256-GCM Wrapped Envelope]
+        BIO[BIOMETRIC_STRONG Keystore Key] -.-> ENV2[Optional Biometric Wrapped Copy]
+    end
+    ENV --> VK
+    ENV2 -.-> VK
+    FK --> E1
     E1 --> C[Field Ciphertext]
     C --> E2[SQLCipher DB]
-    subgraph RP ["Database Key Protection"]
-        RAND[Random 256-bit passphrase] --> WRAP[Keystore AES-GCM wrapping]
-        K1 --> WRAP
-        WRAP --> K2[SQLCipher passphrase]
-    end
-    K2 --> E2
+    DBK --> E2
     E2 --> D[(Encrypted SQLite File on Disk)]
 
     classDef gold fill:#131A26,stroke:#F59E0B,stroke-width:1.5px,color:#FDE68A;
@@ -52,34 +55,34 @@ graph LR
     classDef storage fill:#18202E,stroke:#FBBF24,stroke-width:2px,color:#FDE68A;
 
     class P,C,E1,E2 gold;
-    class K1 emerald;
-    class RAND,K2,WRAP indigo;
+    class FK,DBK emerald;
+    class MP,A2,ENV,BIO,ENV2 indigo;
     class D storage;
 
-    style KS fill:#052e25,stroke:#34D399,stroke-width:2px,color:#A7F3D0
-    style RP fill:#151238,stroke:#818CF8,stroke-width:2px,color:#C7D2FE
+    style VK fill:#052e25,stroke:#34D399,stroke-width:2px,color:#A7F3D0
+    style WRAP fill:#151238,stroke:#818CF8,stroke-width:2px,color:#C7D2FE
 ```
 
 > [!NOTE]
-> **At-rest protection**: SQLCipher uses a random passphrase wrapped by Android Keystore, while selected fields use a Keystore key. Root access or code execution as the app can invoke these keys and bypass the app PIN; hardware backing varies by device.
+> **At-rest protection (v2.0.0)**: The random 256-bit SQLCipher passphrase and 256-bit field encryption key (`VaultKeyMaterial`) are wrapped using **Argon2id** + AES-256-GCM under the user's Master PIN/Passphrase (and optionally wrapped separately under a `BIOMETRIC_STRONG` Android Keystore key). The database is not opened until authentication succeeds and is closed with in-memory keys zeroized upon lock. Existing v1.x installs migrate automatically on first Master unlock.
 
 ### 1. Hardware Security Module (Android KeyStore)
-Cryptographic keys are generated in Android Keystore. Hardware backing is device-dependent and is reported only when the platform confirms TEE or StrongBox:
-- **Master Encryption Key**: AES-256-GCM key used for field-level credential encryption.
-- **Identity Key**: Elliptic curve (`secp256r1`) key used to sign local audit-chain blocks.
-- **Biometric Key**: AES-256 key initialized with `setUserAuthenticationRequired(true)` when biometric unlock is configured.
+Cryptographic keys in Android Keystore are used for hardware-bound biometric unwrapping and local audit signing. Hardware backing is device-dependent and is reported only when the platform confirms TEE or StrongBox:
+- **Biometric Key (`KunjikaBiometricKey`)**: AES-256-GCM key with `setUserAuthenticationRequired(true)` and `setInvalidatedByBiometricEnrollment(true)` that wraps/unwraps `VaultKeyMaterial` via `BiometricPrompt.CryptoObject`.
+- **Identity Key (`KunjikaIdentityKey`)**: Elliptic curve (`secp256r1`) key used to sign local audit-chain blocks.
+- **Ledger HMAC Key (`KunjikaLedgerHmacKey`)**: HMAC-SHA256 key used to protect vault metadata in audit blocks.
 
-### 2. Database Protection (SQLCipher)
-- **Random Database Passphrase**: SQLCipher uses a random 256-bit passphrase stored wrapped by Android Keystore. The Master PIN is an app access gate, not the database key.
-- **PIN Verification**: Newly set PINs use PBKDF2-HMAC-SHA-256 at 600,000 iterations with exponential app-level delays after failures. Root access can bypass the app and reset app data; existing PINs shorter than six digits should be changed.
-- **PIN responsiveness**: PIN derivation runs off the UI thread. The UI displays progress while setup or verification is in progress; this does not reduce the PBKDF2 work factor.
+### 2. Database & Field Protection (SQLCipher + VaultCrypto)
+- **Master-Credential-Bound Vault Key**: SQLCipher and field-level AES-256-GCM encryption (passwords, TOTP secrets, notes, and generator history) derive their access strictly from `VaultKeyMaterial`, wrapped under **Argon2id** (19 MiB memory, 3 iterations, parallelism 1) using the user's Master PIN or alphanumeric Master Passphrase.
+- **PIN / Passphrase Verification**: Newly set credentials use Argon2id with constant-time comparison and exponential monotonic-clock lockout after 5 failures. Legacy PBKDF2 hashes upgrade automatically on successful unlock. Changing the Master credential requires verifying the current credential first.
+- **Strict Duress / Decoy Isolation**: Entering the Duress PIN never opens the real SQLCipher database, blocks Autofill from serving real credentials, isolates Security Audit and Audit Ledger views, and exports only decoy items.
 - **No Static Keys**: There are no hardcoded or static decryption keys anywhere in the application code.
 
 ---
 
 ##  Biometric App Access
 
-The app can request biometric authentication through Android `BiometricPrompt`. Biometrics are an app access convenience; they do not unlock SQLCipher directly, and the Master PIN is not the database key. The current authentication UI invokes biometric unlock without passing the current PIN. If an encrypted PIN payload and IV already exist, the app attempts to unwrap and verify that PIN. If they do not exist, the current code can mark the app authenticated after a successful biometric prompt without verifying the Master PIN. Treat that path as biometric authorization of the app UI, not as proof that the Master PIN was checked.
+Kunjika requires `BIOMETRIC_STRONG` (Class 3) hardware authentication. After the user unlocks with their Master PIN/Passphrase, they may bind `VaultKeyMaterial` to `KunjikaBiometricKey` via `BiometricPrompt.CryptoObject`. Future biometric unlocks cryptographically unwrap `VaultKeyMaterial` inside the hardware-authenticated `Cipher`; if biometric enrollment changes (`KeyPermanentlyInvalidatedException`), the wrapped key is cleared and the user must unlock with their Master credential to re-enroll.
 
 An Android Keystore AES-GCM key is configured to require biometric authorization. Hardware backing and enrollment invalidation behavior depend on the device and Android implementation. PINs and credentials can exist temporarily in app memory; Kotlin/Java strings cannot be reliably zeroed.
 
@@ -154,9 +157,7 @@ Heuristic scanning flags emulated environments to prevent dynamic analysis in au
 
 ### 3. KeyStore Security Level
 - Reports Android's key security level (software, TEE, or StrongBox where available). This is device-reported information, not independent key attestation.
-
-### 4. Google Play Integrity API
-- The app can request an integrity token. Without backend verification, it does not provide the app with a trusted integrity verdict.
+- Client-only Play Integrity token requests were removed in v2.0.0 to preserve the strict zero-network posture.
 
 ---
 
@@ -237,6 +238,6 @@ graph TD
 
 ---
 
-##  Backup Security & Cache Purging
-- **Encrypted Vault Backups**: Password-protected vault exports encrypted with AES-256-GCM using PBKDF2 key derivation.
-- **Recovery kit cleanup**: The generated PDF is deleted from app cache after a delay. Deletion does not guarantee physical erasure on flash storage; protect the PDF and delete exported copies yourself.
+##  Backup Security
+- **Encrypted Vault Backups (v3)**: Password-protected portable vault exports encrypted with **Argon2id** + AES-256-GCM with AAD header binding (backward compatible with legacy v1/v2 PBKDF2 exports).
+- **No Unencrypted Key PDFs**: Unencrypted local database key PDF generation was removed in v2.0.0 so raw keys are never written to cache storage.

@@ -6,7 +6,11 @@ plugins {
 
 android {
     namespace = "com.kunjika.app"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.kunjika.app"
@@ -68,8 +72,7 @@ dependencies {
 
     // Security & Biometrics
     implementation(libs.androidx.biometric)
-    implementation(libs.androidx.security.crypto)
-    implementation(libs.play.integrity)
+    implementation(libs.bouncycastle.bcprov)
     implementation(libs.playAppUpdate)
     implementation(libs.androidx.datastore.preferences)
 

@@ -1,7 +1,7 @@
 package com.kunjika.app.data.preferences
 
 import android.content.Context
-import android.util.Base64
+import android.os.SystemClock
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -10,16 +10,18 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.kunjika.app.core.security.KeyDerivation
+import com.kunjika.app.core.security.KeyDerivation.toHex
 import com.kunjika.app.core.security.KeystoreManager
+import com.kunjika.app.core.security.VaultCrypto
+import com.kunjika.app.core.security.VaultKeyMaterial
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.security.SecureRandom
+import java.util.Base64
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.PBEKeySpec
 
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "kunjika_settings")
 
@@ -29,6 +31,8 @@ class UserPreferences(private val context: Context) {
         private val KEY_MASTER_PIN_HASH = stringPreferencesKey("master_pin_hash")
         private val KEY_MASTER_PIN_SALT = stringPreferencesKey("master_pin_salt")
         private val KEY_ENCRYPTED_DB_PASSPHRASE = stringPreferencesKey("encrypted_db_passphrase")
+        private val KEY_PIN_WRAPPED_VAULT_KEY = stringPreferencesKey("pin_wrapped_vault_key")
+        private val KEY_BIOMETRIC_WRAPPED_VAULT_KEY = stringPreferencesKey("biometric_wrapped_vault_key")
         private val KEY_BIOMETRIC_ENCRYPTED_PIN = stringPreferencesKey("biometric_encrypted_pin")
         private val KEY_BIOMETRIC_IV = stringPreferencesKey("biometric_iv")
         private val KEY_IS_BIOMETRIC_ENABLED = booleanPreferencesKey("is_biometric_enabled")
@@ -37,7 +41,6 @@ class UserPreferences(private val context: Context) {
         private val KEY_DARK_THEME = booleanPreferencesKey("dark_theme")
         private val KEY_LOCK_ON_EXIT = booleanPreferencesKey("lock_on_exit")
         private val KEY_LOCK_VAULT_ON_TAB_SELECT = booleanPreferencesKey("lock_vault_on_tab_select")
-        private val KEY_LAST_BACKGROUND_TIME = stringPreferencesKey("last_background_time")
         private val KEY_PIN_HINT = stringPreferencesKey("pin_hint")
         private val KEY_IS_FIRST_LAUNCH = booleanPreferencesKey("is_first_launch")
         private val KEY_HAS_SEEN_GENERATOR_TOUR = booleanPreferencesKey("has_seen_generator_tour")
@@ -48,11 +51,27 @@ class UserPreferences(private val context: Context) {
         private val KEY_DURESS_PIN_SALT = stringPreferencesKey("duress_pin_salt")
         private val KEY_PIN_FAILURES = intPreferencesKey("pin_failures")
         private val KEY_PIN_LOCKOUT_UNTIL = longPreferencesKey("pin_lockout_until")
+        private val KEY_PIN_LOCKOUT_ELAPSED = longPreferencesKey("pin_lockout_elapsed")
 
-        private const val PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256"
-        private const val ITERATIONS = 600000
-        private const val LEGACY_PIN_ITERATIONS = 100000
-        private const val KEY_LENGTH = 256
+        const val MIN_CREDENTIAL_LENGTH = 6
+    }
+
+    enum class PinMode {
+        MASTER,
+        DURESS,
+        INVALID
+    }
+
+    sealed class UnlockResult {
+        data class Master(val keyMaterial: VaultKeyMaterial) : UnlockResult()
+        data object Duress : UnlockResult()
+        data class LockedOut(val remainingSeconds: Long) : UnlockResult()
+        data object Invalid : UnlockResult()
+    }
+
+    sealed class ChangePinResult {
+        data object Success : ChangePinResult()
+        data class Error(val message: String) : ChangePinResult()
     }
 
     val isMasterPinSet: Flow<Boolean> = context.dataStore.data.map { preferences ->
@@ -61,6 +80,11 @@ class UserPreferences(private val context: Context) {
 
     val isBiometricEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[KEY_IS_BIOMETRIC_ENABLED] ?: true
+    }
+
+    val hasBiometricWrappedKey: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        !preferences[KEY_BIOMETRIC_WRAPPED_VAULT_KEY].isNullOrEmpty() &&
+            !preferences[KEY_BIOMETRIC_IV].isNullOrEmpty()
     }
 
     val lockOnExit: Flow<Boolean> = context.dataStore.data.map { preferences ->
@@ -72,7 +96,7 @@ class UserPreferences(private val context: Context) {
     }
 
     val autoLockTimeoutSec: Flow<Int> = context.dataStore.data.map { preferences ->
-        preferences[KEY_AUTO_LOCK_TIMEOUT_SEC] ?: 30 // default 30 seconds
+        preferences[KEY_AUTO_LOCK_TIMEOUT_SEC] ?: 30
     }
 
     val useDynamicColor: Flow<Boolean> = context.dataStore.data.map { preferences ->
@@ -107,145 +131,337 @@ class UserPreferences(private val context: Context) {
         !preferences[KEY_DURESS_PIN_HASH].isNullOrEmpty()
     }
 
-    suspend fun setMasterPin(pin: String) {
-        val salt = generateSalt()
-        val hash = "v2:${hashPin(pin, salt, ITERATIONS)}"
+    /**
+     * Initial Master PIN/Passphrase setup: hashes credential with Argon2id and creates
+     * a fresh random [VaultKeyMaterial] wrapped under the Master credential.
+     */
+    suspend fun setupMasterCredential(credential: String): VaultKeyMaterial = withContext(Dispatchers.Default) {
+        require(credential.length >= MIN_CREDENTIAL_LENGTH) {
+            "Master PIN/Passphrase must be at least $MIN_CREDENTIAL_LENGTH characters"
+        }
+
+        val salt = KeyDerivation.generateSalt()
+        val hash = hashCredentialArgon2(credential, salt)
+        val keyMaterial = VaultKeyMaterial.generateFresh()
+        val wrappedVaultKey = VaultCrypto.wrapKeyMaterialWithPassphrase(keyMaterial, credential)
+
         context.dataStore.edit { preferences ->
             preferences[KEY_MASTER_PIN_HASH] = hash
-            preferences[KEY_MASTER_PIN_SALT] = android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP)
+            preferences[KEY_MASTER_PIN_SALT] = Base64.getEncoder().encodeToString(salt)
+            preferences[KEY_PIN_WRAPPED_VAULT_KEY] = wrappedVaultKey
+            preferences.remove(KEY_ENCRYPTED_DB_PASSPHRASE)
+            preferences.remove(KEY_BIOMETRIC_WRAPPED_VAULT_KEY)
+            preferences.remove(KEY_BIOMETRIC_ENCRYPTED_PIN)
+            preferences.remove(KEY_BIOMETRIC_IV)
+            preferences[KEY_PIN_FAILURES] = 0
+            preferences[KEY_PIN_LOCKOUT_UNTIL] = 0L
+            preferences[KEY_PIN_LOCKOUT_ELAPSED] = 0L
         }
+
+        keyMaterial
     }
 
-    suspend fun verifyMasterPin(pin: String): Boolean {
+    /**
+     * Verifies the credential against Master or Duress hash (with lockout enforcement)
+     * and unwraps [VaultKeyMaterial] on Master match.
+     *
+     * Automatically migrates legacy PBKDF2 hashes to Argon2id and legacy Keystore-wrapped
+     * database passphrases to Master-credential-wrapped vault keys.
+     */
+    suspend fun unlockWithCredential(credential: String): UnlockResult = withContext(Dispatchers.Default) {
         val preferences = context.dataStore.data.first()
-        val storedHash = preferences[KEY_MASTER_PIN_HASH] ?: return false
-        val saltBase64 = preferences[KEY_MASTER_PIN_SALT] ?: return false
-        val salt = android.util.Base64.decode(saltBase64, android.util.Base64.NO_WRAP)
-        
-        return verifyStoredPin(pin, salt, storedHash)
-    }
+        val lockoutRemaining = computeLockoutRemainingSeconds(preferences)
+        if (lockoutRemaining > 0L) {
+            return@withContext UnlockResult.LockedOut(lockoutRemaining)
+        }
 
-    suspend fun getOrCreateDatabasePassphrase(): ByteArray {
-        val preferences = context.dataStore.data.first()
-        val encryptedPassphrase = preferences[KEY_ENCRYPTED_DB_PASSPHRASE]
+        val storedMasterHash = preferences[KEY_MASTER_PIN_HASH]
+        val masterSaltB64 = preferences[KEY_MASTER_PIN_SALT]
+        if (!storedMasterHash.isNullOrEmpty() && !masterSaltB64.isNullOrEmpty()) {
+            val salt = Base64.getDecoder().decode(masterSaltB64)
+            if (verifyStoredCredential(credential, salt, storedMasterHash)) {
+                resetPinFailures()
+                upgradeCredentialHashIfLegacy(credential, salt, storedMasterHash, KEY_MASTER_PIN_HASH)
 
-        return if (encryptedPassphrase.isNullOrEmpty()) {
-            // Generate a new random 256-bit passphrase
-            val randomBytes = ByteArray(32)
-            SecureRandom().nextBytes(randomBytes)
-            val rawPassphrase = android.util.Base64.encodeToString(randomBytes, android.util.Base64.NO_WRAP)
-            
-            // Encrypt with Keystore and save
-            val encrypted = KeystoreManager.encrypt(rawPassphrase)
-            context.dataStore.edit { prefs ->
-                prefs[KEY_ENCRYPTED_DB_PASSPHRASE] = encrypted
+                val material = unwrapOrMigrateVaultKey(preferences, credential)
+                return@withContext if (material != null) {
+                    UnlockResult.Master(material)
+                } else {
+                    UnlockResult.Invalid
+                }
             }
-            rawPassphrase.toByteArray(Charsets.UTF_8)
-        } else {
-            // Decrypt the existing passphrase
-            val decrypted = KeystoreManager.decrypt(encryptedPassphrase)
-            decrypted.toByteArray(Charsets.UTF_8)
         }
+
+        val storedDuressHash = preferences[KEY_DURESS_PIN_HASH]
+        val duressSaltB64 = preferences[KEY_DURESS_PIN_SALT]
+        if (!storedDuressHash.isNullOrEmpty() && !duressSaltB64.isNullOrEmpty()) {
+            val salt = Base64.getDecoder().decode(duressSaltB64)
+            if (verifyStoredCredential(credential, salt, storedDuressHash)) {
+                resetPinFailures()
+                upgradeCredentialHashIfLegacy(credential, salt, storedDuressHash, KEY_DURESS_PIN_HASH)
+                return@withContext UnlockResult.Duress
+            }
+        }
+
+        recordPinFailure()
+        UnlockResult.Invalid
+    }
+
+    /**
+     * Verifies a credential without modifying VaultSession (used for Vault tab lock and step-up auth).
+     */
+    suspend fun verifyPinMode(credential: String): PinMode = withContext(Dispatchers.Default) {
+        val preferences = context.dataStore.data.first()
+        if (computeLockoutRemainingSeconds(preferences) > 0L) return@withContext PinMode.INVALID
+
+        val storedMasterHash = preferences[KEY_MASTER_PIN_HASH]
+        val masterSaltB64 = preferences[KEY_MASTER_PIN_SALT]
+        if (!storedMasterHash.isNullOrEmpty() && !masterSaltB64.isNullOrEmpty()) {
+            val salt = Base64.getDecoder().decode(masterSaltB64)
+            if (verifyStoredCredential(credential, salt, storedMasterHash)) {
+                resetPinFailures()
+                upgradeCredentialHashIfLegacy(credential, salt, storedMasterHash, KEY_MASTER_PIN_HASH)
+                return@withContext PinMode.MASTER
+            }
+        }
+
+        val storedDuressHash = preferences[KEY_DURESS_PIN_HASH]
+        val duressSaltB64 = preferences[KEY_DURESS_PIN_SALT]
+        if (!storedDuressHash.isNullOrEmpty() && !duressSaltB64.isNullOrEmpty()) {
+            val salt = Base64.getDecoder().decode(duressSaltB64)
+            if (verifyStoredCredential(credential, salt, storedDuressHash)) {
+                resetPinFailures()
+                upgradeCredentialHashIfLegacy(credential, salt, storedDuressHash, KEY_DURESS_PIN_HASH)
+                return@withContext PinMode.DURESS
+            }
+        }
+
+        recordPinFailure()
+        PinMode.INVALID
+    }
+
+    suspend fun verifyMasterPin(credential: String): Boolean {
+        return verifyPinMode(credential) == PinMode.MASTER
+    }
+
+    /**
+     * Verifies [currentCredential], unwraps the existing [VaultKeyMaterial], and re-wraps it
+     * under [newCredential] with a fresh Argon2id salt. Invalidates biometric-wrapped keys
+     * so biometrics re-enroll cleanly after a credential change.
+     */
+    suspend fun changeMasterCredential(
+        currentCredential: String,
+        newCredential: String
+    ): ChangePinResult = withContext(Dispatchers.Default) {
+        if (newCredential.length < MIN_CREDENTIAL_LENGTH) {
+            return@withContext ChangePinResult.Error("New PIN/Passphrase must be at least $MIN_CREDENTIAL_LENGTH characters")
+        }
+
+        val preferences = context.dataStore.data.first()
+        val lockoutRemaining = computeLockoutRemainingSeconds(preferences)
+        if (lockoutRemaining > 0L) {
+            return@withContext ChangePinResult.Error("Too many failed attempts. Try again in ${lockoutRemaining}s.")
+        }
+
+        val storedMasterHash = preferences[KEY_MASTER_PIN_HASH]
+        val masterSaltB64 = preferences[KEY_MASTER_PIN_SALT]
+        if (storedMasterHash.isNullOrEmpty() || masterSaltB64.isNullOrEmpty()) {
+            return@withContext ChangePinResult.Error("Master credential is not initialized.")
+        }
+
+        val currentSalt = Base64.getDecoder().decode(masterSaltB64)
+        if (!verifyStoredCredential(currentCredential, currentSalt, storedMasterHash)) {
+            recordPinFailure()
+            return@withContext ChangePinResult.Error("Current Master PIN/Passphrase is incorrect.")
+        }
+
+        // Prevent setting new Master credential equal to Duress credential
+        val duressHash = preferences[KEY_DURESS_PIN_HASH]
+        val duressSaltB64 = preferences[KEY_DURESS_PIN_SALT]
+        if (!duressHash.isNullOrEmpty() && !duressSaltB64.isNullOrEmpty()) {
+            val duressSalt = Base64.getDecoder().decode(duressSaltB64)
+            if (verifyStoredCredential(newCredential, duressSalt, duressHash)) {
+                return@withContext ChangePinResult.Error("Master credential cannot match your Duress PIN.")
+            }
+        }
+
+        resetPinFailures()
+        val keyMaterial = unwrapOrMigrateVaultKey(preferences, currentCredential)
+            ?: return@withContext ChangePinResult.Error("Could not re-wrap vault encryption key.")
+
+        return@withContext try {
+            val newSalt = KeyDerivation.generateSalt()
+            val newHash = hashCredentialArgon2(newCredential, newSalt)
+            val rewrappedVaultKey = VaultCrypto.wrapKeyMaterialWithPassphrase(keyMaterial, newCredential)
+
+            context.dataStore.edit { prefs ->
+                prefs[KEY_MASTER_PIN_HASH] = newHash
+                prefs[KEY_MASTER_PIN_SALT] = Base64.getEncoder().encodeToString(newSalt)
+                prefs[KEY_PIN_WRAPPED_VAULT_KEY] = rewrappedVaultKey
+                prefs.remove(KEY_ENCRYPTED_DB_PASSPHRASE)
+                prefs.remove(KEY_BIOMETRIC_WRAPPED_VAULT_KEY)
+                prefs.remove(KEY_BIOMETRIC_ENCRYPTED_PIN)
+                prefs.remove(KEY_BIOMETRIC_IV)
+            }
+            ChangePinResult.Success
+        } finally {
+            keyMaterial.wipe()
+        }
+    }
+
+    private suspend fun unwrapOrMigrateVaultKey(
+        preferences: Preferences,
+        credential: String
+    ): VaultKeyMaterial? {
+        val wrapped = preferences[KEY_PIN_WRAPPED_VAULT_KEY]
+        if (!wrapped.isNullOrEmpty()) {
+            return VaultCrypto.unwrapKeyMaterialWithPassphrase(wrapped, credential)
+        }
+
+        // Migrate legacy Keystore-wrapped SQLCipher passphrase to Master-credential wrapping
+        val legacyEncryptedDbPass = preferences[KEY_ENCRYPTED_DB_PASSPHRASE]
+        val material = if (!legacyEncryptedDbPass.isNullOrEmpty()) {
+            val decryptedPass = KeystoreManager.decrypt(legacyEncryptedDbPass)
+            val passBytes = decryptedPass.toByteArray(Charsets.UTF_8)
+            try {
+                VaultKeyMaterial.fromLegacyDatabasePassphrase(passBytes)
+            } finally {
+                passBytes.fill(0)
+            }
+        } else {
+            VaultKeyMaterial.generateFresh()
+        }
+
+        val newWrapped = VaultCrypto.wrapKeyMaterialWithPassphrase(material, credential)
+        context.dataStore.edit { prefs ->
+            prefs[KEY_PIN_WRAPPED_VAULT_KEY] = newWrapped
+            prefs.remove(KEY_ENCRYPTED_DB_PASSPHRASE)
+            prefs.remove(KEY_BIOMETRIC_ENCRYPTED_PIN)
+            prefs.remove(KEY_BIOMETRIC_WRAPPED_VAULT_KEY)
+            prefs.remove(KEY_BIOMETRIC_IV)
+        }
+        return material
     }
 
     suspend fun setBiometricEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[KEY_IS_BIOMETRIC_ENABLED] = enabled
             if (!enabled) {
+                preferences.remove(KEY_BIOMETRIC_WRAPPED_VAULT_KEY)
                 preferences.remove(KEY_BIOMETRIC_ENCRYPTED_PIN)
                 preferences.remove(KEY_BIOMETRIC_IV)
             }
         }
     }
 
-    suspend fun saveBiometricEncryptedPin(pin: String, cipher: Cipher) {
-        try {
-            val encryptedBytes = cipher.doFinal(pin.toByteArray(Charsets.UTF_8))
-            val iv = cipher.iv
-            val encryptedBase64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
-            val ivBase64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+    suspend fun clearBiometricWrappedKey() {
+        context.dataStore.edit { preferences ->
+            preferences.remove(KEY_BIOMETRIC_WRAPPED_VAULT_KEY)
+            preferences.remove(KEY_BIOMETRIC_ENCRYPTED_PIN)
+            preferences.remove(KEY_BIOMETRIC_IV)
+        }
+    }
 
+    suspend fun saveBiometricWrappedVaultKey(material: VaultKeyMaterial, cipher: Cipher): Boolean {
+        val serialized = material.serialize()
+        return try {
+            val encryptedBytes = cipher.doFinal(serialized)
+            val iv = cipher.iv
+            val encoder = Base64.getEncoder()
             context.dataStore.edit { preferences ->
-                preferences[KEY_BIOMETRIC_ENCRYPTED_PIN] = encryptedBase64
-                preferences[KEY_BIOMETRIC_IV] = ivBase64
+                preferences[KEY_BIOMETRIC_WRAPPED_VAULT_KEY] = encoder.encodeToString(encryptedBytes)
+                preferences[KEY_BIOMETRIC_IV] = encoder.encodeToString(iv)
+                preferences.remove(KEY_BIOMETRIC_ENCRYPTED_PIN)
             }
-        } catch (_: Exception) { }
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            serialized.fill(0)
+        }
     }
 
     suspend fun getBiometricIv(): ByteArray? {
         val preferences = context.dataStore.data.first()
+        if (preferences[KEY_BIOMETRIC_WRAPPED_VAULT_KEY].isNullOrEmpty()) return null
         val ivBase64 = preferences[KEY_BIOMETRIC_IV] ?: return null
+        return runCatching { Base64.getDecoder().decode(ivBase64) }.getOrNull()
+    }
+
+    suspend fun unwrapVaultKeyWithBiometric(cipher: Cipher): VaultKeyMaterial? {
+        val preferences = context.dataStore.data.first()
+        val encryptedBase64 = preferences[KEY_BIOMETRIC_WRAPPED_VAULT_KEY] ?: return null
+        var decryptedBytes: ByteArray? = null
         return try {
-            Base64.decode(ivBase64, Base64.NO_WRAP)
+            val encryptedBytes = Base64.getDecoder().decode(encryptedBase64)
+            decryptedBytes = cipher.doFinal(encryptedBytes)
+            VaultKeyMaterial.deserialize(decryptedBytes)
         } catch (_: Exception) {
             null
+        } finally {
+            decryptedBytes?.fill(0)
         }
     }
 
-    suspend fun decryptPinWithBiometric(cipher: Cipher): String? {
-        val preferences = context.dataStore.data.first()
-        val encryptedBase64 = preferences[KEY_BIOMETRIC_ENCRYPTED_PIN] ?: return null
-        return try {
-            val encryptedBytes = Base64.decode(encryptedBase64, Base64.NO_WRAP)
-            val decryptedBytes = cipher.doFinal(encryptedBytes)
-            String(decryptedBytes, Charsets.UTF_8)
-        } catch (_: Exception) {
-            null
+    suspend fun setDuressPin(pin: String): Boolean = withContext(Dispatchers.Default) {
+        require(pin.length >= MIN_CREDENTIAL_LENGTH) {
+            "Duress PIN must contain at least $MIN_CREDENTIAL_LENGTH characters"
         }
+
+        // Prevent setting Duress PIN equal to Master PIN
+        val preferences = context.dataStore.data.first()
+        val masterHash = preferences[KEY_MASTER_PIN_HASH]
+        val masterSaltB64 = preferences[KEY_MASTER_PIN_SALT]
+        if (!masterHash.isNullOrEmpty() && !masterSaltB64.isNullOrEmpty()) {
+            val masterSalt = Base64.getDecoder().decode(masterSaltB64)
+            if (verifyStoredCredential(pin, masterSalt, masterHash)) {
+                return@withContext false
+            }
+        }
+
+        val salt = KeyDerivation.generateSalt()
+        val hash = hashCredentialArgon2(pin, salt)
+        context.dataStore.edit { prefs ->
+            prefs[KEY_DURESS_PIN_HASH] = hash
+            prefs[KEY_DURESS_PIN_SALT] = Base64.getEncoder().encodeToString(salt)
+        }
+        true
     }
 
     suspend fun setLockOnExit(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_LOCK_ON_EXIT] = enabled
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_LOCK_ON_EXIT] = enabled }
     }
 
     suspend fun setLockVaultOnTabSelect(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_LOCK_VAULT_ON_TAB_SELECT] = enabled
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_LOCK_VAULT_ON_TAB_SELECT] = enabled }
     }
 
     suspend fun setAutoLockTimeout(seconds: Int) {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_AUTO_LOCK_TIMEOUT_SEC] = seconds
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_AUTO_LOCK_TIMEOUT_SEC] = seconds }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_DYNAMIC_COLOR] = enabled
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_DYNAMIC_COLOR] = enabled }
     }
 
     suspend fun setDarkTheme(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_DARK_THEME] = enabled
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_DARK_THEME] = enabled }
     }
 
     suspend fun setPinHint(hint: String) {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_PIN_HINT] = hint
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_PIN_HINT] = hint }
     }
 
     suspend fun setFirstLaunchCompleted() {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_IS_FIRST_LAUNCH] = false
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_IS_FIRST_LAUNCH] = false }
     }
 
     suspend fun setHasSeenGeneratorTour(hasSeen: Boolean = true) {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_HAS_SEEN_GENERATOR_TOUR] = hasSeen
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_HAS_SEEN_GENERATOR_TOUR] = hasSeen }
     }
 
     suspend fun setHasSeenVaultTour(hasSeen: Boolean = true) {
-        context.dataStore.edit { preferences ->
-            preferences[KEY_HAS_SEEN_VAULT_TOUR] = hasSeen
-        }
+        context.dataStore.edit { preferences -> preferences[KEY_HAS_SEEN_VAULT_TOUR] = hasSeen }
     }
 
     suspend fun resetFeatureTours() {
@@ -269,48 +485,22 @@ class UserPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setDuressPin(pin: String) {
-        require(pin.length >= 6 && pin.all(Char::isDigit)) { "Duress PIN must contain at least 6 digits" }
-        val salt = generateSalt()
-        val hash = "v2:${hashPin(pin, salt, ITERATIONS)}"
-        context.dataStore.edit { preferences ->
-            preferences[KEY_DURESS_PIN_HASH] = hash
-            preferences[KEY_DURESS_PIN_SALT] = Base64.encodeToString(salt, Base64.NO_WRAP)
+    private fun computeLockoutRemainingSeconds(preferences: Preferences): Long {
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val untilWall = preferences[KEY_PIN_LOCKOUT_UNTIL] ?: 0L
+        val untilElapsed = preferences[KEY_PIN_LOCKOUT_ELAPSED] ?: 0L
+
+        val wallRem = if (untilWall > nowWall) (untilWall - nowWall + 999L) / 1000L else 0L
+        val elapsedRem = if (untilElapsed > nowElapsed && untilElapsed - nowElapsed <= 24L * 3600L * 1000L) {
+            (untilElapsed - nowElapsed + 999L) / 1000L
+        } else {
+            0L
         }
+        return maxOf(wallRem, elapsedRem)
     }
 
-    enum class PinMode {
-        MASTER,
-        DURESS,
-        INVALID
-    }
-
-    suspend fun verifyPinMode(pin: String): PinMode {
-        val preferences = context.dataStore.data.first()
-        if ((preferences[KEY_PIN_LOCKOUT_UNTIL] ?: 0L) > System.currentTimeMillis()) return PinMode.INVALID
-
-        val storedMasterHash = preferences[KEY_MASTER_PIN_HASH]
-        val masterSaltBase64 = preferences[KEY_MASTER_PIN_SALT]
-        if (!storedMasterHash.isNullOrEmpty() && !masterSaltBase64.isNullOrEmpty()) {
-            val salt = Base64.decode(masterSaltBase64, Base64.NO_WRAP)
-            if (verifyStoredPin(pin, salt, storedMasterHash)) {
-                resetPinFailures()
-                upgradePinHashIfLegacy(pin, salt, storedMasterHash, KEY_MASTER_PIN_HASH)
-                return PinMode.MASTER
-            }
-        }
-
-        val storedDuressHash = preferences[KEY_DURESS_PIN_HASH]
-        val duressSaltBase64 = preferences[KEY_DURESS_PIN_SALT]
-        if (!storedDuressHash.isNullOrEmpty() && !duressSaltBase64.isNullOrEmpty()) {
-            val salt = Base64.decode(duressSaltBase64, Base64.NO_WRAP)
-            if (verifyStoredPin(pin, salt, storedDuressHash)) {
-                resetPinFailures()
-                upgradePinHashIfLegacy(pin, salt, storedDuressHash, KEY_DURESS_PIN_HASH)
-                return PinMode.DURESS
-            }
-        }
-
+    private suspend fun recordPinFailure() {
         context.dataStore.edit { prefs ->
             val failures = (prefs[KEY_PIN_FAILURES] ?: 0) + 1
             prefs[KEY_PIN_FAILURES] = failures
@@ -318,47 +508,77 @@ class UserPreferences(private val context: Context) {
                 val exponent = (failures - 5).coerceAtMost(10)
                 val delayMillis = 60_000L * (1L shl exponent)
                 prefs[KEY_PIN_LOCKOUT_UNTIL] = System.currentTimeMillis() + delayMillis
+                prefs[KEY_PIN_LOCKOUT_ELAPSED] = SystemClock.elapsedRealtime() + delayMillis
             }
         }
-        return PinMode.INVALID
     }
 
     private suspend fun resetPinFailures() {
         context.dataStore.edit { prefs ->
             prefs[KEY_PIN_FAILURES] = 0
             prefs[KEY_PIN_LOCKOUT_UNTIL] = 0L
+            prefs[KEY_PIN_LOCKOUT_ELAPSED] = 0L
         }
     }
 
-    private suspend fun verifyStoredPin(pin: String, salt: ByteArray, stored: String): Boolean {
-        val legacy = !stored.startsWith("v2:")
-        val expected = if (legacy) stored else stored.removePrefix("v2:")
-        val iterations = if (legacy) LEGACY_PIN_ITERATIONS else ITERATIONS
-        return expected == hashPin(pin, salt, iterations)
+    private fun verifyStoredCredential(credential: String, salt: ByteArray, stored: String): Boolean {
+        return when {
+            stored.startsWith("v3:") -> {
+                val expected = stored.removePrefix("v3:")
+                val computed = hashCredentialArgon2Raw(credential, salt)
+                KeyDerivation.constantTimeEquals(expected, computed)
+            }
+            stored.startsWith("v2:") -> {
+                val expected = stored.removePrefix("v2:")
+                val computed = hashCredentialPbkdf2(credential, salt, KeyDerivation.PBKDF2_CURRENT_ITERATIONS)
+                KeyDerivation.constantTimeEquals(expected, computed)
+            }
+            else -> {
+                val computed = hashCredentialPbkdf2(credential, salt, KeyDerivation.PBKDF2_LEGACY_PIN_ITERATIONS)
+                KeyDerivation.constantTimeEquals(stored, computed)
+            }
+        }
     }
 
-    private suspend fun upgradePinHashIfLegacy(pin: String, salt: ByteArray, oldHash: String, key: androidx.datastore.preferences.core.Preferences.Key<String>) {
-        if (oldHash.startsWith("v2:")) return
-        val upgraded = "v2:${hashPin(pin, salt, ITERATIONS)}"
+    private suspend fun upgradeCredentialHashIfLegacy(
+        credential: String,
+        salt: ByteArray,
+        oldHash: String,
+        key: Preferences.Key<String>
+    ) {
+        if (oldHash.startsWith("v3:")) return
+        val upgraded = hashCredentialArgon2(credential, salt)
         context.dataStore.edit { it[key] = upgraded }
     }
 
-    private suspend fun hashPin(pin: String, salt: ByteArray, iterations: Int = ITERATIONS): String =
-        withContext(Dispatchers.Default) {
-            val pinChars = pin.toCharArray()
-            val spec = PBEKeySpec(pinChars, salt, iterations, KEY_LENGTH)
-            try {
-                val hash = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM).generateSecret(spec).encoded
-                hash.joinToString("") { "%02x".format(it) }
-            } finally {
-                spec.clearPassword()
-                pinChars.fill('\u0000')
-            }
-        }
+    private fun hashCredentialArgon2(credential: String, salt: ByteArray): String =
+        "v3:${hashCredentialArgon2Raw(credential, salt)}"
 
-    private fun generateSalt(): ByteArray {
-        val salt = ByteArray(16)
-        SecureRandom().nextBytes(salt)
-        return salt
+    private fun hashCredentialArgon2Raw(credential: String, salt: ByteArray): String {
+        val chars = credential.toCharArray()
+        val derived = try {
+            KeyDerivation.deriveArgon2id(chars, salt)
+        } finally {
+            chars.fill('\u0000')
+        }
+        return try {
+            derived.toHex()
+        } finally {
+            derived.fill(0)
+        }
+    }
+
+    private fun hashCredentialPbkdf2(credential: String, salt: ByteArray, iterations: Int): String {
+        val chars = credential.toCharArray()
+        val derived = try {
+            KeyDerivation.derivePbkdf2(chars, salt, iterations)
+        } finally {
+            chars.fill('\u0000')
+        }
+        return try {
+            derived.toHex()
+        } finally {
+            derived.fill(0)
+        }
     }
 }

@@ -136,13 +136,13 @@ fun VaultScreen(
         isVerifyingPin = true
         scope.launch {
             try {
-                if (authViewModel?.verifyMasterPin(vaultPinInput) == true) {
+                if (authViewModel?.verifyVaultTabCredential(vaultPinInput) == true) {
                     vaultViewModel.unlockVault()
                     showPinModal = false
                     vaultPinInput = ""
                     pinError = null
                 } else {
-                    pinError = "Incorrect Master PIN"
+                    pinError = "Incorrect Master PIN or Passphrase"
                 }
             } finally {
                 isVerifyingPin = false
@@ -310,15 +310,13 @@ fun VaultScreen(
                         CustomTextField(
                             value = vaultPinInput,
                             onValueChange = { input ->
-                                if (input.all { it.isDigit() }) {
-                                    vaultPinInput = input
-                                    pinError = null
-                                }
+                                vaultPinInput = input
+                                pinError = null
                             },
-                            label = "Master PIN",
+                            label = "Master PIN / Passphrase",
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.NumberPassword,
+                                keyboardType = KeyboardType.Password,
                                 imeAction = ImeAction.Done
                             ),
                             keyboardActions = KeyboardActions(
@@ -544,13 +542,22 @@ fun VaultScreen(
                             onClick = { selectedItemForDetail = item },
                             onToggleFavorite = { vaultViewModel.toggleFavorite(item) }
                         ) {
-                            ClipboardHelper.copyToClipboard(
-                                context = context,
-                                label = item.title,
-                                text = item.plaintextPassword,
-                                isSensitive = true,
-                            )
-                            Toast.makeText(context, "${item.title} password copied. Clipboard history may retain it.", Toast.LENGTH_SHORT).show()
+                            if (item.isHighSecurity) {
+                                Toast.makeText(
+                                    context,
+                                    "High-security entry requires step-up authentication.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                selectedItemForDetail = item
+                            } else {
+                                ClipboardHelper.copyToClipboard(
+                                    context = context,
+                                    label = item.title,
+                                    text = item.plaintextPassword,
+                                    isSensitive = true,
+                                )
+                                Toast.makeText(context, "${item.title} password copied. Clipboard history may retain it.", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                     item { Spacer(modifier = Modifier.height(80.dp)) }
@@ -570,6 +577,7 @@ fun VaultScreen(
     selectedItemForDetail?.let { item ->
         PasswordDetailDialog(
             item = item,
+            authViewModel = authViewModel,
             onEdit = {
                 selectedItemForDetail = null
                 selectedItemForEdit = item

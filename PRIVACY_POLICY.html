@@ -94,7 +94,7 @@
 <body>
     <div class="card">
         <h1>Privacy Policy for Kunjika</h1>
-        <p><strong>Effective Date: August 26, 2026</strong><br><strong>Last Updated: October 19, 2026 (source version 1.9.0, version code 19)</strong></p>
+        <p><strong>Effective Date: August 26, 2026</strong><br><strong>Last Updated: December 30, 2026 (source version 2.0.0, version code 20)</strong></p>
 
         <p>Kunjika is a local-first password manager. The Android app removes the <code>INTERNET</code> permission and does not provide user accounts or cloud synchronization. Bluetooth, QR, clipboard, operating-system integrations, and receiving devices remain data-sharing paths that require your care.</p>
 
@@ -110,10 +110,11 @@
         </ul>
 
         <h2>2. Data Encryption</h2>
-        <p>Vault protection uses SQLCipher and Android Keystore, with additional AES-GCM encryption for password and TOTP-secret fields. Hardware backing depends on the device:</p>
+        <p>Vault protection uses SQLCipher and field-level AES-256-GCM encryption bound to your Master PIN or Passphrase via <strong>Argon2id</strong>. Hardware backing depends on the device:</p>
         <ul>
-            <li><strong>At Rest</strong>: Password and TOTP-secret fields use AES-256-GCM with Android Keystore keys. The database uses SQLCipher with a random passphrase wrapped by Android Keystore. Other metadata is protected by database encryption, not separately field-encrypted. The Master PIN is an app access gate, not the database key.</li>
-            <li><strong>Biometric App Access</strong>: The app can request authentication through Android <code>BiometricPrompt</code>. If an encrypted PIN payload exists, the app attempts to unwrap and verify it. With no saved payload, the current UI can mark the app authenticated after the biometric prompt without verifying the Master PIN. This is an app access convenience, not a guarantee against device or app-process compromise.</li>
+            <li><strong>At Rest</strong>: SQLCipher and field-level AES-256-GCM encryption (for passwords, TOTP secrets, vault notes, and generator history) use random 256-bit keys wrapped under your Master PIN/Passphrase via Argon2id. The database opens only after Master authentication and closes with in-memory keys zeroized on lock.</li>
+            <li><strong>Biometric App Access</strong>: Kunjika requires <code>BIOMETRIC_STRONG</code> (Class 3) hardware authentication. Once enrolled after a Master unlock, Android Keystore wraps a copy of the vault key so future biometric unlocks cryptographically decrypt it via <code>BiometricPrompt.CryptoObject</code>.</li>
+            <li><strong>Portable Encrypted Backups</strong>: Encrypted with Argon2id + AES-256-GCM (v3, AAD-bound) using your custom 12+ character passphrase, with backward-compatible import for legacy PBKDF2 backups.</li>
             <li><strong>Phone-to-Phone QR Transfer</strong>: Uses AES-GCM with a PBKDF2-HMAC-SHA-256-derived key (600,000 iterations) and a random 16-digit transfer code. The QR and code are displayed separately; protect both.</li>
             <li><strong>Phone-to-PC Web Drop</strong>: Uses ephemeral P-256 ECDH, transcript-bound HKDF-SHA-256, AES-GCM, and a six-digit comparison code over Bluetooth. Compare both screens and approve the transfer on the phone.</li>
         </ul>
@@ -127,7 +128,7 @@
         </ul>
 
         <h2>4. Device and App Integrity Checks</h2>
-        <p>Kunjika can request a token through the Google Play Integrity API using Google Play services. This project has no backend to verify the token, so the feature does not provide a server-validated integrity verdict. Root and emulator checks are advisory and cannot guarantee that a device or app process is uncompromised.</p>
+        <p>Kunjika performs purely local root, emulator, and Android Keystore security-level diagnostics with zero network communication (client-only Google Play Integrity token requests were removed in v2.0.0). These checks are advisory and cannot guarantee that a device or app process is uncompromised.</p>
 
         <h2>5. Web Companion Privacy (Web Drop)</h2>
         <p>The <a href="https://dwinsi.github.io/kunjika/web-companion/">Kunjika Web Companion</a> runs its transfer code in the browser and stores the theme preference in browser <code>localStorage</code>. The browser decrypts and displays the selected credential; copying is user-initiated. Closing the view clears visible fields and drops references on a best-effort basis. JavaScript cannot guarantee memory erasure or delete clipboard-manager history. The hosted page is mutable and is not independently authenticated, so use a trusted page source, browser, and computer.</p>

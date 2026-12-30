@@ -4,7 +4,7 @@
 
 [![Google Play](https://img.shields.io/badge/Google_Play-Install%20App-34D399?style=flat-square&labelColor=064E3B&color=34D399&logo=googleplay&logoColor=white)](https://play.google.com/store/apps/details?id=com.kunjika.app)
 [![Project Website](https://img.shields.io/badge/Project%20Website-GitHub%20Pages-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B&logo=githubpages&logoColor=white)](https://dwinsi.github.io/kunjika/)
-[![Version](https://img.shields.io/badge/version-1.9.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](RELEASE_NOTES.md)
+[![Version](https://img.shields.io/badge/version-2.0.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](RELEASE_NOTES.md)
 [![Platform](https://img.shields.io/badge/platform-Android%208%2B%20(API%2026)-818CF8?style=flat-square&labelColor=1E1B4B&color=818CF8)](https://developer.android.com)
 [![Theme](https://img.shields.io/badge/theme-Obsidian%20Gold%20%26%20Midnight%20Indigo-F59E0B?style=flat-square&labelColor=1E1B4B&color=F59E0B)](docs/features.md)
 [![Security](https://img.shields.io/badge/design-local--first-34D399?style=flat-square&labelColor=064E3B&color=34D399)](docs/security.md)
@@ -16,7 +16,7 @@
 ##  What is Kunjika?
 
 Kunjika is a local-first password manager and authenticator for Android. Its encrypted vault is stored on your device, with no Kunjika account or cloud sync required.
-- **No Kunjika account or cloud sync.** The Android app manifest removes the `INTERNET` permission. It can still share selected data through Bluetooth, QR, clipboard, Autofill, and exports; the optional Play Integrity request is made through Google Play services.
+- **No Kunjika account or cloud sync.** The Android app manifest removes the `INTERNET` and `ACCESS_NETWORK_STATE` permissions. You can still share selected data through Bluetooth, QR, clipboard, Autofill, and encrypted backups.
 - **Local-first storage**: Vault data is encrypted on-device. Sharing or copying a credential moves it into the security boundary of the receiving device or app.
 
 >  **Explore the interactive [Kunjika Project Website](https://dwinsi.github.io/kunjika/)** for a feature tour, screenshots, privacy information, setup guide, and community support.
@@ -31,16 +31,16 @@ Kunjika is a local-first password manager and authenticator for Android. Its enc
 
 | Feature | What It Does | Why It Matters to You |
 | :--- | :--- | :--- |
-| ** No Android Internet Permission** | The app has no `INTERNET` permission. | Kunjika has no direct app internet access; Google Play services may handle the optional Play Integrity request. Local transfer and clipboard features still share data with other devices or apps. |
-| ** Encrypted Local Vault** | SQLCipher uses a random passphrase wrapped by Android Keystore; hardware backing varies by device. | Protects copied database files. The Master PIN is an app access gate, not the database encryption key; root or app-process compromise can bypass it. |
-| ** Password & PIN Generator** | Generates passwords, multi-word passphrases, and numeric PINs, plus TOTP setup secrets. | Choose the format for each account and revisit generated items in local history. |
+| ** No Android Internet Permission** | The app has no `INTERNET` permission. | Kunjika has no direct app internet access or telemetry SDKs. Local transfer, Autofill, and clipboard features still share selected data with other devices or apps. |
+| ** Master-Bound Encrypted Vault** | SQLCipher + field-level AES-256-GCM (passwords, TOTP secrets, and notes) bound to your Master PIN/Passphrase via **Argon2id**. | The database is never opened until authentication unwraps the vault key, and in-memory keys are wiped on lock. |
+| ** Password & PIN Generator** | Generates passwords, multi-word passphrases, and numeric PINs, plus TOTP setup secrets. | Choose the format for each account and revisit encrypted generated items in local history. |
 | ** Built-In TOTP Authenticator** | Generates rotating six-digit codes for entries with a saved TOTP secret. | Keep a login and its authenticator code together, or use a separate authenticator if you prefer more separation. |
 | **Web Drop (Send to PC)** | Transfer a selected credential from your phone to a compatible browser using QR pairing and Bluetooth. | No cable or cloud relay is used for the transfer; the browser and receiving computer must be trusted. |
 | ** Phone-to-Phone QR Transfer** | Move credentials between two phones by scanning a secure, encrypted QR code. | Transfer passwords to a new phone without using cloud backups, cables, or Wi-Fi. |
-| **Biometric App Access** | Use Android biometric authentication as an optional app access path. | The current UI does not verify the Master PIN on the no-saved-PIN biometric path; see the security guide. |
+| **Hardware Biometric Unwrapping** | Strictly uses `BIOMETRIC_STRONG` (Class 3) + Android Keystore `CryptoObject` to unwrap the vault key. | Future biometric unlocks cryptographically decrypt the vault key inside secure hardware (where supported by the device). |
 | ** Local Audit Chain** | A local HMAC-protected chain records vault changes. | Can help detect some edits; it is not immutable and cannot reliably detect full deletion or rollback. |
-| ** Vault & Device Checks** | Reviews password strength/reuse and reports selected device environment signals. | Helps you spot issues; checks are advisory and cannot guarantee device security. |
-| ** Obsidian Gold & Platinum Themes** | Choose between dark and light themes with custom Compose components. | Personalize the app's appearance. |
+| ** Vault & Device Checks** | Reviews password strength/reuse and reports local root, emulator, and Keystore security-level signals. | Helps you spot issues; checks are advisory and cannot guarantee device security. |
+| ** Native Android Autofill** | Supports web domains, native app `packageName` matching, locked-vault unlock prompts, and saving new logins. | Seamless autofill across browsers and Android apps without leaking High-Security entries or Duress sessions. |
 
 ---
 
@@ -255,9 +255,8 @@ graph TD
     Check2 --> D1[Root Detection: Checks su binaries & test-keys]
     Check2 --> D2[Emulator Detection: Detects VM environments]
     Check2 --> D3[KeyStore Check: Verifies physical TEE / StrongBox]
-    Check2 --> D4[Play Integrity: Requests a token; no backend verifies it]
 
-    W1 & W2 & W3 & W4 & D1 & D2 & D3 & D4 --> Report[ Comprehensive Health Dashboard & Recommendations]
+    W1 & W2 & W3 & W4 & D1 & D2 & D3 --> Report[ Comprehensive Health Dashboard & Recommendations]
 
     classDef trigger fill:#1E1B4B,stroke:#818CF8,stroke-width:2px,color:#E0E7FF;
     classDef category fill:#131A26,stroke:#F59E0B,stroke-width:2px,color:#FDE68A;
@@ -266,7 +265,7 @@ graph TD
 
     class Start trigger;
     class Check1,Check2 category;
-    class W1,W2,W3,W4,D1,D2,D3,D4 checkItem;
+    class W1,W2,W3,W4,D1,D2,D3 checkItem;
     class Report reportItem;
 ```
 
@@ -309,12 +308,12 @@ graph TB
     end
 
     subgraph Core [" 3. Security & Cryptographic Core"]
-        J[KeystoreManager<br/><b>Android Keystore; hardware varies</b>]
-        K[BiometricKeyManager<br/><b>BiometricPrompt CryptoObject</b>]
+        J[KeyDerivation & VaultCrypto<br/><b>Argon2id + AES-256-GCM</b>]
+        K[BiometricKeyManager<br/><b>BIOMETRIC_STRONG CryptoObject</b>]
         L[BlockchainManager<br/><b>Local Signed Audit Chain</b>]
         M[WebDropCrypto & BLE<br/><b>ECDH P-256 + GATT Server</b>]
         N[QrEncryptionManager<br/><b>PBKDF2 600k + AES-GCM</b>]
-        O[Security & Integrity<br/><b>Root, Emulator & Play Integrity</b>]
+        O[SecurityManager<br/><b>Local Root, Emulator & KeyStore Checks</b>]
     end
 
     subgraph Storage [" 4. Storage Layer"]
@@ -350,14 +349,14 @@ graph TB
 | :--- | :--- | :--- | :--- |
 | **1. Presentation** | **Compose UI & Glossy Theme** | Renders all screens, high-contrast dark/light themes, 3D specular shine reflections, and interactive dialogs. | Jetpack Compose, Material 3, custom glossy canvas modifiers. |
 | **2. Controller** | **ViewModels** | Coordinates user actions, handles input validation, and ensures data is passed cleanly to the cryptographic engine. | Android Architecture Components, StateFlow, Coroutines. |
-| **3. Security Core** | **`KeystoreManager`** | Generates and manages the Master Encryption Key in Android Keystore. | Android Keystore; hardware backing varies by device. |
-| **3. Security Core** | **`BiometricKeyManager`** | Provides an authentication-gated Keystore cipher used by the biometric app access flow. Current UI behavior and limitations are documented in the security guide. | `BiometricPrompt.CryptoObject`, AES-256-GCM. |
-| **3. Security Core** | **`BlockchainManager`** | Records vault modifications in a local signed audit chain with known deletion and rollback limitations. | Elliptic Curve (`secp256r1`) signatures and HMAC digests. |
+| **3. Security Core** | **`KeyDerivation` & `VaultCrypto`** | Derives key-encryption keys via Argon2id, wraps `VaultKeyMaterial` (SQLCipher passphrase + field key), and encrypts passwords, TOTP secrets, notes, and history with AAD-bound AES-256-GCM. | BouncyCastle Argon2id (19 MiB, 3 iterations), AES-256-GCM. |
+| **3. Security Core** | **`BiometricKeyManager`** | Wraps and unwraps `VaultKeyMaterial` using a `BIOMETRIC_STRONG` Android Keystore key with invalidation on new biometric enrollment. | `BiometricPrompt.CryptoObject`, AES-256-GCM. |
+| **3. Security Core** | **`BlockchainManager`** | Records vault modifications in a local signed audit chain with consistent Keystore HMAC digests and known deletion/rollback limitations. | Elliptic Curve (`secp256r1`) signatures and HMAC-SHA-256 digests. |
 | **3. Security Core** | **`WebDropCrypto` & `BLE`** | Enables direct, wireless password sharing to desktop browsers with zero cloud relays. | Web Bluetooth GATT server, ephemeral ECDH P-256, HKDF-SHA-256, AES-GCM. |
 | **3. Security Core** | **`QrEncryptionManager`** | Encrypts phone-to-phone data transfer packages into scannable QR codes. | PBKDF2-HMAC-SHA-256 (600,000 iterations), AES-256-GCM, random 16-digit code. |
-| **3. Security Core** | **`PlayIntegrity` & `Security`** | Offers user-triggered root/emulator heuristics and Play Integrity token requests. No backend validates a trusted verdict. | Best-effort local checks and Google Play Integrity API. |
-| **4. Storage** | **SQLCipher Database** | Stores your encrypted credentials, URLs, and notes on flash memory with cryptographically hardened 256-bit encryption. | SQLCipher SQLite engine, AES-256-CBC with HMAC-SHA512. |
-| **4. Storage** | **DataStore** | Stores application configuration, theme choices, PIN hashes, and wrapped values. | AndroidX DataStore; sensitive values are separately protected where implemented. |
+| **3. Security Core** | **`SecurityManager`** | Runs purely local root, emulator, and Android Keystore security-level diagnostics without any network requests. | Local filesystem/build heuristics and Android Keystore `KeyInfo`. |
+| **4. Storage** | **SQLCipher Database** | Opens only after Master authentication unwraps the passphrase; stores encrypted credentials, URLs, and encrypted notes on disk and closes on lock. | SQLCipher 4.20.0 SQLite engine, AES-256-CBC with HMAC-SHA512. |
+| **4. Storage** | **DataStore** | Stores application configuration, Argon2id credential hashes, and AES-256-GCM-wrapped vault key envelopes. | AndroidX DataStore; sensitive key material is wrapped under Argon2id / Keystore biometrics. |
 
 ---
 
@@ -365,24 +364,24 @@ graph TB
 
 | Security Feature | Standard Cloud Password Managers | Kunjika Sovereign Vault |
 | :--- | :---: | :---: |
-| **Network Exposure** | Cloud connectivity varies | Android app has no `INTERNET` permission; local sharing paths remain |
-| **Data Storage Location** | Cloud or local, depending on product | Encrypted local database; Keystore hardware backing varies |
+| **Network Exposure** | Cloud connectivity varies | Android app removes `INTERNET` permission and has zero telemetry/integrity network SDKs |
+| **Data Storage Location** | Cloud or local, depending on product | Encrypted local database; opened only after Master unlock |
 | **Phone-to-PC Sharing** | Product-dependent | Direct Bluetooth transfer after user confirmation; receiving computer is trusted |
-| **Database Encryption** | Product-dependent | SQLCipher passphrase wrapped by Android Keystore; Master PIN gates the UI |
+| **Database Encryption** | Product-dependent | SQLCipher passphrase + field key wrapped by Argon2id (Master PIN/Passphrase) & optional `BIOMETRIC_STRONG` Keystore key |
 | **Tamper Detection** | Product-dependent | Local signed audit chain detects some edits; cannot assure deletion or rollback detection |
 | **Account Creation** | Product-dependent | No Kunjika account required; vault is local by default |
-| **Screen Capture Mitigation** | Product-dependent | `FLAG_SECURE` blocks ordinary screenshots and recents previews; it cannot block every capture method |
+| **Screen Capture Mitigation** | Product-dependent | `FLAG_SECURE`, tapjacking filter, and `ACCESSIBILITY_DATA_SENSITIVE_YES` |
 
 ---
 
 ##  Technology Stack
 
-- **Platform**: Android 8.0+ (min API 26; target API 36)
-- **Language**: Kotlin 2.4.21
-- **UI Framework**: Jetpack Compose (BOM 2026.09.00) with Material 3
-- **Database**: Room 2.8.5 + SQLCipher 4.19.1
-- **Biometrics**: AndroidX Biometric 1.1.0 (`CryptoObject`)
-- **Integrity**: Google Play Integrity API 1.6.0; the app can request tokens, but no backend verifies a trusted verdict
+- **Platform**: Android 8.0+ (min API 26; target API 36; compile API 37.1)
+- **Language**: Kotlin 2.5.0
+- **UI Framework**: Jetpack Compose (BOM 2026.12.00) with Material 3
+- **Database**: Room 2.8.5 + SQLCipher 4.22.0
+- **Key Derivation**: BouncyCastle 1.87 (`Argon2id` + legacy PBKDF2 migration)
+- **Biometrics**: AndroidX Biometric 1.4.0 (`BIOMETRIC_STRONG` + `CryptoObject`)
 - **Web Drop Companion**: Vanilla HTML5, CSS3, Web Bluetooth API, SubtleCrypto WebCrypto API
 
 ---

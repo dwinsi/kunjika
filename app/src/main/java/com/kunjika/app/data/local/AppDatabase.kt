@@ -6,12 +6,11 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
-import com.kunjika.app.data.local.history.PasswordHistoryDao
-import com.kunjika.app.data.local.history.PasswordHistoryEntity
+import com.kunjika.app.core.security.VaultSession
 import com.kunjika.app.data.local.blockchain.BlockDao
 import com.kunjika.app.data.local.blockchain.BlockEntity
-import com.kunjika.app.data.preferences.UserPreferences
-import kotlinx.coroutines.runBlocking
+import com.kunjika.app.data.local.history.PasswordHistoryDao
+import com.kunjika.app.data.local.history.PasswordHistoryEntity
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
@@ -30,7 +29,7 @@ abstract class AppDatabase : RoomDatabase() {
         private var INSTANCE: AppDatabase? = null
         private const val DB_NAME = "kunjika_vault_v1.db"
 
-        private val MIGRATION_1_2 = object : Migration(1, 2) {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `password_history` (" +
@@ -42,19 +41,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_2_3 = object : Migration(2, 3) {
+        val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `passwords` ADD COLUMN `expiryDays` INTEGER NOT NULL DEFAULT 0")
             }
         }
 
-        private val MIGRATION_3_4 = object : Migration(3, 4) {
+        val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `passwords` ADD COLUMN `totpSecret` TEXT DEFAULT NULL")
             }
         }
 
-        private val MIGRATION_4_5 = object : Migration(4, 5) {
+        val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `blockchain_ledger` (" +
@@ -68,33 +67,60 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_5_6 = object : Migration(5, 6) {
+        val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `passwords` ADD COLUMN `isHighSecurity` INTEGER NOT NULL DEFAULT 0")
             }
         }
 
-        fun getDatabase(context: Context): AppDatabase {
-            return INSTANCE ?: synchronized(this) {
-                // Initialize SQLCipher native libraries
-                System.loadLibrary("sqlcipher")
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6
+        )
 
-                val userPreferences = UserPreferences(context)
-                val passphrase = runBlocking { userPreferences.getOrCreateDatabasePassphrase() }
-                val factory = SupportOpenHelperFactory(passphrase)
-
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    DB_NAME,
-                )
-                    .openHelperFactory(factory)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
-                    .build()
-
-                INSTANCE = instance
-                instance
+        /**
+         * Opens (or returns the already open) SQLCipher database using the currently
+         * unlocked Master [VaultSession] passphrase.
+         *
+         * Throws [IllegalStateException] if the vault is locked or in Duress/Decoy mode.
+         */
+        fun getUnlockedDatabase(context: Context): AppDatabase {
+            if (!VaultSession.isMasterUnlocked) {
+                throw IllegalStateException("Cannot open vault database while locked or in decoy mode.")
             }
+            return INSTANCE ?: synchronized(this) {
+                if (!VaultSession.isMasterUnlocked) {
+                    throw IllegalStateException("Cannot open vault database while locked or in decoy mode.")
+                }
+                INSTANCE ?: run {
+                    System.loadLibrary("sqlcipher")
+                    val passphrase = VaultSession.copyDbPassphrase()
+                        ?: throw IllegalStateException("Vault passphrase unavailable")
+                    val factory = SupportOpenHelperFactory(passphrase)
+
+                    Room.databaseBuilder(
+                        context.applicationContext,
+                        AppDatabase::class.java,
+                        DB_NAME
+                    )
+                        .openHelperFactory(factory)
+                        .addMigrations(*ALL_MIGRATIONS)
+                        .build()
+                        .also { INSTANCE = it }
+                }
+            }
+        }
+
+        /**
+         * Closes the encrypted SQLite database and clears the cached singleton when the vault locks.
+         */
+        @Synchronized
+        fun closeDatabase() {
+            runCatching { INSTANCE?.close() }
+            INSTANCE = null
         }
     }
 }

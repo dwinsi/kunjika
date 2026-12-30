@@ -94,8 +94,8 @@ private enum class SettingsCategory(
     val subtitle: String,
     val icon: ImageVector
 ) {
-    SECURITY("Security & Access", "Master PIN, Biometrics, Auto-Lock & Vault Gate", Icons.Default.Security),
-    BACKUP_SYNC("Backup, Recovery & Sync", "Encrypted JSON Backup, PDF Recovery Kit & Web Drop", Icons.Default.Save),
+    SECURITY("Security & Access", "Master Credential, Biometrics, Auto-Lock & Vault Gate", Icons.Default.Security),
+    BACKUP_SYNC("Backup, Recovery & Sync", "Argon2id Encrypted Backup, Offline QR & Web Drop", Icons.Default.Save),
     APPEARANCE("Appearance & Theme", "Dark Mode & Material You Dynamic Color", Icons.Default.Palette),
     ABOUT("System Integrity & About", "KeyStore status, Root check & App information", Icons.Default.Settings)
 }
@@ -332,7 +332,12 @@ fun SettingsScreen(
                             }
                             Switch(
                                 checked = isBiometricEnabled,
-                                onCheckedChange = { settingsViewModel.setBiometricEnabled(it) },
+                                onCheckedChange = { enabled ->
+                                    settingsViewModel.setBiometricEnabled(enabled)
+                                    if (enabled) {
+                                        authViewModel.requestBiometricEnrollmentPrompt()
+                                    }
+                                },
                                 colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary)
                             )
                         }
@@ -492,7 +497,7 @@ fun SettingsScreen(
                     // Emergency Recovery Section
                     SettingsSection(title = "Security & Recovery") {
                         Text(
-                            text = "Set a PIN hint or print the local SQLCipher passphrase. This PDF is unencrypted and does not restore entries to a new device; use an encrypted vault export for migration.",
+                            text = "Set an optional hint for your Master PIN/Passphrase. For safe device migration and recovery, use an Argon2id + AES-256-GCM Encrypted Offline Backup in the Backup & Sync section—Kunjika never writes unencrypted database keys to disk.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -502,38 +507,20 @@ fun SettingsScreen(
                         CustomTextField(
                             value = pinHint,
                             onValueChange = { settingsViewModel.setPinHint(it) },
-                            label = "Master PIN Hint",
-                            placeholder = "e.g. My favorite car + graduation year"
+                            label = "Master PIN / Passphrase Hint",
+                            placeholder = "e.g. Favorite city + book"
                         )
 
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        Button(
-                            onClick = {
-                                settingsViewModel.generateRecoveryKit(context) { file ->
-                                    if (file != null) {
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            val uri = FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                file
-                                            )
-                                            setDataAndType(uri, "application/pdf")
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(intent, "Open Recovery Kit"))
-                                    } else {
-                                        Toast.makeText(context, "Failed to generate PDF", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
+                        OutlinedButton(
+                            onClick = { selectedCategory = SettingsCategory.BACKUP_SYNC },
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Print Local Database Passphrase (PDF)")
+                            Text("Go to Encrypted Offline Backup")
                         }
                     }
                 }
@@ -789,7 +776,11 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(16.dp))
                             Column {
                                 Text("Kunjika", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                Text("Version 1.9.0 (Build 19)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "Version ${com.kunjika.app.BuildConfig.VERSION_NAME} (Build ${com.kunjika.app.BuildConfig.VERSION_CODE})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
 
@@ -907,54 +898,97 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(80.dp))
         }
 
-    // Change PIN Dialog
+    // Change Master PIN / Passphrase Dialog (requires current credential)
     if (showChangePinDialog) {
+        var currentPin by remember { mutableStateOf("") }
         var newPin by remember { mutableStateOf("") }
         var confirmPin by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
+        var isUpdating by remember { mutableStateOf(false) }
 
         AlertDialog(
-            onDismissRequest = { showChangePinDialog = false },
-            title = { Text("Change Master PIN") },
+            onDismissRequest = { if (!isUpdating) showChangePinDialog = false },
+            title = { Text("Change Master Credential") },
             text = {
                 Column {
+                    Text(
+                        text = "Verify your current Master PIN/Passphrase before setting a new one (6+ chars, PIN or alphanumeric passphrase).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    CustomTextField(
+                        value = currentPin,
+                        onValueChange = {
+                            currentPin = it
+                            error = null
+                        },
+                        label = "Current Master PIN / Passphrase",
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                     CustomTextField(
                         value = newPin,
-                        onValueChange = { if (it.all { c -> c.isDigit() }) newPin = it },
-                        label = "New Master PIN",
+                        onValueChange = {
+                            newPin = it
+                            error = null
+                        },
+                        label = "New Master PIN / Passphrase",
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     CustomTextField(
                         value = confirmPin,
-                        onValueChange = { if (it.all { c -> c.isDigit() }) confirmPin = it },
-                        label = "Confirm New Master PIN",
+                        onValueChange = {
+                            confirmPin = it
+                            error = null
+                        },
+                        label = "Confirm New Credential",
                         visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                     )
                     error?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    if (newPin.length < 6) {
-                        error = "PIN must be at least 6 digits"
-                    } else if (newPin != confirmPin) {
-                        error = "PINs do not match"
-                    } else {
-                        settingsViewModel.changeMasterPin(newPin)
-                        showChangePinDialog = false
-                        Toast.makeText(context, "PIN changed successfully", Toast.LENGTH_SHORT).show()
+                Button(
+                    enabled = !isUpdating,
+                    onClick = {
+                        if (currentPin.isEmpty()) {
+                            error = "Please enter your current Master PIN/Passphrase"
+                        } else if (newPin.length < 6) {
+                            error = "New credential must be at least 6 characters"
+                        } else if (newPin != confirmPin) {
+                            error = "New credentials do not match"
+                        } else {
+                            isUpdating = true
+                            settingsViewModel.changeMasterPin(currentPin, newPin) { success, message ->
+                                isUpdating = false
+                                if (success) {
+                                    showChangePinDialog = false
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                    if (isBiometricEnabled) {
+                                        authViewModel.requestBiometricEnrollmentPrompt()
+                                    }
+                                } else {
+                                    error = message
+                                }
+                            }
+                        }
                     }
-                }) {
-                    Text("Update PIN")
+                ) {
+                    Text(if (isUpdating) "Updating…" else "Update")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showChangePinDialog = false }) { Text("Cancel") }
+                TextButton(
+                    enabled = !isUpdating,
+                    onClick = { showChangePinDialog = false }
+                ) { Text("Cancel") }
             }
         )
     }
@@ -1104,12 +1138,15 @@ fun SettingsScreen(
                             if (duressPinInput.length >= 6) isDuressConfirmStep = true
                         } else {
                             if (duressPinInput == confirmDuressPinInput) {
-                                authViewModel.setDuressPin(duressPinInput)
-                                Toast.makeText(context, "Anti-Coercion Duress PIN set!", Toast.LENGTH_SHORT).show()
-                                showDuressPinDialog = false
-                                duressPinInput = ""
-                                confirmDuressPinInput = ""
-                                isDuressConfirmStep = false
+                                settingsViewModel.setDuressPin(duressPinInput) { ok, msg ->
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    if (ok) {
+                                        showDuressPinDialog = false
+                                        duressPinInput = ""
+                                        confirmDuressPinInput = ""
+                                        isDuressConfirmStep = false
+                                    }
+                                }
                             } else {
                                 Toast.makeText(context, "PINs do not match", Toast.LENGTH_SHORT).show()
                             }

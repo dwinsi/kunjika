@@ -6,7 +6,7 @@ layout: default
 
 ### Local-first password manager and authenticator for Android
 
-[![Version](https://img.shields.io/badge/version-1.9.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](./RELEASE_NOTES.html)
+[![Version](https://img.shields.io/badge/version-2.0.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](./RELEASE_NOTES.html)
 [![Platform](https://img.shields.io/badge/platform-Android%208%2B%20(API%2026)-818CF8?style=flat-square&labelColor=1E1B4B&color=818CF8)](https://developer.android.com)
 [![License](https://img.shields.io/badge/license-MIT-FBBF24?style=flat-square&labelColor=07090E&color=FBBF24)](./LICENSE)
 
@@ -18,21 +18,21 @@ layout: default
 
 - Store account logins in an encrypted local database.
 - Generate passwords, multi-word passphrases, numeric PINs, and TOTP setup secrets.
-- Use Android Autofill with supported apps and websites.
+- Use Android Autofill with supported websites and native Android apps, including locked-vault unlock prompts and saving new logins.
 - Save TOTP secrets with vault entries and generate rotating verification codes.
-- Organize entries by category, mark favorites, search, and add notes.
+- Organize entries by category, mark favorites, search, add field-encrypted notes, and enforce step-up verification on High-Security entries.
 - Review password strength, reuse, age, and missing TOTP coverage.
-- Create passphrase-protected encrypted backups.
+- Create Argon2id + AES-256-GCM passphrase-protected encrypted backups.
 - Transfer a selected credential between Android devices using encrypted QR.
 - Use Web Drop to send a selected credential over Bluetooth to a browser after pairing-code comparison and phone approval.
-- Set a master PIN, optionally use biometric app access, and configure a duress PIN that opens a decoy view. The current no-saved-PIN biometric path can open the app without verifying the Master PIN; see the security guide.
-- View selected security checks and a local signed audit chain.
+- Set a Master PIN or alphanumeric Master Passphrase, enroll hardware-verified `BIOMETRIC_STRONG` vault key unwrapping, and configure an isolated Duress PIN that opens a decoy vault without opening the real database.
+- View local device security checks and a local signed audit chain.
 
 ## Local-first by design
 
-Kunjika does not provide accounts or cloud synchronization. The Android app manifest removes the `INTERNET` permission. The app also offers an optional Google Play Integrity token request through Google Play services; it has no backend to validate that token. Selected data can still be shared through Android Autofill, clipboard, exports, QR, and Bluetooth.
+Kunjika does not provide accounts, cloud synchronization, analytics, or Play Integrity network calls. The Android app manifest removes `INTERNET` and `ACCESS_NETWORK_STATE`. Selected data can still be shared by user action through Android Autofill, clipboard, encrypted backups, QR, and Bluetooth.
 
-The vault uses SQLCipher with a random database passphrase wrapped by Android Keystore. Password and TOTP-secret fields also use AES-GCM. Android Keystore hardware backing depends on the device. The master PIN is an app access gate, not the database key; a rooted or otherwise compromised device can bypass app-level controls.
+The vault uses SQLCipher and field-level AES-256-GCM (for passwords, TOTP secrets, notes, and history) keyed by a random 256-bit key bundle wrapped under your Master PIN/Passphrase via **Argon2id** (with optional `BIOMETRIC_STRONG` Android Keystore hardware unwrapping). The database opens only after Master authentication and closes with keys zeroized on lock. Android Keystore hardware backing depends on the device; a rooted or otherwise compromised OS can still compromise apps running on it.
 
 ## Web Drop
 
@@ -42,7 +42,7 @@ The hosted companion page is mutable, and the browser must decrypt the credentia
 
 ## Data protection and recovery
 
-Encrypted vault exports use a passphrase and can be imported on another device. Keep the export and its passphrase separately. The local database recovery PDF contains the database passphrase; it is unencrypted and does not restore entries or Keystore field keys to a new device.
+Encrypted vault exports (v3) use **Argon2id + AES-256-GCM** with your custom passphrase and can be imported on another device (with backward compatibility for legacy PBKDF2 backups). Keep the export and its passphrase separately. Unencrypted local database key PDFs were removed in v2.0.0.
 
 Kunjika's security checks are advisory. Root and emulator heuristics can miss compromised environments. The local signed audit chain can help detect some edits but is not immutable and cannot guarantee detection of deletion, rollback, or app compromise. `FLAG_SECURE` blocks ordinary screenshots and hides the recents preview, but cannot stop every capture method.
 

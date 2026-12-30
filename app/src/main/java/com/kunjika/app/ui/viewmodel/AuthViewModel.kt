@@ -1,20 +1,22 @@
 package com.kunjika.app.ui.viewmodel
 
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import androidx.biometric.BiometricPrompt
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kunjika.app.core.security.BiometricKeyManager
 import com.kunjika.app.core.security.VaultSession
+import com.kunjika.app.data.local.AppDatabase
 import com.kunjika.app.data.preferences.UserPreferences
-import com.kunjika.app.data.repository.PasswordRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import javax.crypto.Cipher
 
 sealed class AuthState {
     object Loading : AuthState()
@@ -26,7 +28,9 @@ sealed class AuthState {
 
 class AuthViewModel(
     private val userPreferences: UserPreferences,
-    private val passwordRepository: PasswordRepository? = null
+    private val onMasterUnlocked: (suspend () -> Unit)? = null,
+    private val onDecoyUnlocked: (() -> Unit)? = null,
+    private val onSessionLocked: (() -> Unit)? = null
 ) : ViewModel() {
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
@@ -38,33 +42,31 @@ class AuthViewModel(
     private val _isAuthenticating = MutableStateFlow(false)
     val isAuthenticating: StateFlow<Boolean> = _isAuthenticating.asStateFlow()
 
-    private val _isBiometricEnabled = MutableStateFlow(true)
-    val isBiometricEnabled: StateFlow<Boolean> = _isBiometricEnabled.asStateFlow()
+    val isBiometricEnabled: StateFlow<Boolean> = userPreferences.isBiometricEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val hasBiometricWrappedKey: StateFlow<Boolean> = userPreferences.hasBiometricWrappedKey
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _isDecoyMode = MutableStateFlow(false)
     val isDecoyMode: StateFlow<Boolean> = _isDecoyMode.asStateFlow()
 
-    private var lastBackgroundTimestamp: Long = 0L
+    private val _shouldPromptBiometricEnrollment = MutableStateFlow(false)
+    val shouldPromptBiometricEnrollment: StateFlow<Boolean> = _shouldPromptBiometricEnrollment.asStateFlow()
 
     init {
-        VaultSession.isUnlocked = false
+        VaultSession.lock()
         checkInitialStatus()
     }
 
     private fun checkInitialStatus() {
         viewModelScope.launch {
             val isFirstLaunch = userPreferences.isFirstLaunch.first()
-            _isBiometricEnabled.value = userPreferences.isBiometricEnabled.first()
-
             if (isFirstLaunch) {
                 _authState.value = AuthState.Onboarding
             } else {
                 val isPinSet = userPreferences.isMasterPinSet.first()
-                if (!isPinSet) {
-                    _authState.value = AuthState.SetupRequired
-                } else {
-                    _authState.value = AuthState.Locked
-                }
+                _authState.value = if (!isPinSet) AuthState.SetupRequired else AuthState.Locked
             }
         }
     }
@@ -76,131 +78,224 @@ class AuthViewModel(
         }
     }
 
-    fun setupMasterPin(pin: String) {
+    fun setupMasterPin(credential: String) {
         if (_isAuthenticating.value) return
-        if (pin.length < 6) {
-            _errorMessage.value = "PIN must be at least 6 digits"
+        if (credential.length < UserPreferences.MIN_CREDENTIAL_LENGTH) {
+            _errorMessage.value = "Master PIN/Passphrase must be at least ${UserPreferences.MIN_CREDENTIAL_LENGTH} characters"
             return
         }
         _isAuthenticating.value = true
         viewModelScope.launch {
             try {
-                userPreferences.setMasterPin(pin)
+                val keyMaterial = userPreferences.setupMasterCredential(credential)
+                VaultSession.unlockMaster(keyMaterial)
+                _isDecoyMode.value = false
                 _errorMessage.value = null
-                VaultSession.markUnlocked()
+                onMasterUnlocked?.invoke()
                 _authState.value = AuthState.Authenticated
-
-                // Audit signing can be slow on first use while the Keystore key is created.
-                // Let the user enter the vault while that non-critical record is written.
-                passwordRepository?.let { repository ->
-                    viewModelScope.launch {
-                        runCatching { repository.recordPinCreateBlock() }
-                    }
-                }
-            } catch (e: Exception) {
-                _errorMessage.value = "Could not secure the Master PIN. Please try again."
+                evaluateBiometricEnrollmentPrompt()
+            } catch (_: Exception) {
+                VaultSession.lock()
+                _errorMessage.value = "Could not secure the Master credential. Please try again."
             } finally {
                 _isAuthenticating.value = false
             }
         }
     }
 
-    suspend fun verifyMasterPin(pin: String): Boolean {
-        return userPreferences.verifyPinMode(pin) == UserPreferences.PinMode.MASTER
-    }
-
-    fun unlockWithPin(pin: String) {
+    fun unlockWithPin(credential: String) {
         if (_isAuthenticating.value) return
+        if (credential.isEmpty()) {
+            _errorMessage.value = "Please enter your Master PIN or Passphrase"
+            return
+        }
         _isAuthenticating.value = true
         viewModelScope.launch {
             try {
-                val pinMode = userPreferences.verifyPinMode(pin)
-                when (pinMode) {
-                    UserPreferences.PinMode.MASTER -> {
+                when (val result = userPreferences.unlockWithCredential(credential)) {
+                    is UserPreferences.UnlockResult.Master -> {
+                        VaultSession.unlockMaster(result.keyMaterial)
                         _isDecoyMode.value = false
                         _errorMessage.value = null
-                        VaultSession.markUnlocked()
+                        onMasterUnlocked?.invoke()
                         _authState.value = AuthState.Authenticated
+                        evaluateBiometricEnrollmentPrompt()
                     }
-                    UserPreferences.PinMode.DURESS -> {
+                    UserPreferences.UnlockResult.Duress -> {
+                        AppDatabase.closeDatabase()
+                        VaultSession.unlockDecoy()
                         _isDecoyMode.value = true
+                        _shouldPromptBiometricEnrollment.value = false
                         _errorMessage.value = null
-                        VaultSession.markUnlocked()
+                        onDecoyUnlocked?.invoke()
                         _authState.value = AuthState.Authenticated
                     }
-                    UserPreferences.PinMode.INVALID -> {
-                        _errorMessage.value = "Incorrect Master PIN"
+                    is UserPreferences.UnlockResult.LockedOut -> {
+                        _errorMessage.value = "Too many failed attempts. Try again in ${result.remainingSeconds}s."
+                    }
+                    UserPreferences.UnlockResult.Invalid -> {
+                        _errorMessage.value = "Incorrect Master PIN or Passphrase"
                     }
                 }
-            } catch (e: Exception) {
-                _errorMessage.value = "Could not verify the PIN. Please try again."
+            } catch (_: Exception) {
+                VaultSession.lock()
+                _errorMessage.value = "Could not verify your credential. Please try again."
             } finally {
                 _isAuthenticating.value = false
             }
         }
     }
 
-    fun setDuressPin(pin: String) {
-        if (pin.length < 6) {
-            _errorMessage.value = "Duress PIN must be at least 6 digits"
-            return
-        }
-        viewModelScope.launch {
-            userPreferences.setDuressPin(pin)
-            _errorMessage.value = null
+    /**
+     * Verifies the Master credential for step-up actions.
+     * Always returns false during Duress/Decoy mode so real credentials cannot be probed or modified.
+     */
+    suspend fun verifyMasterPin(credential: String): Boolean {
+        if (_isDecoyMode.value || VaultSession.isDecoyActive) return false
+        return userPreferences.verifyMasterPin(credential)
+    }
+
+    /**
+     * Verifies the credential for re-authenticating on the Vault tab.
+     * In Duress mode, accepts the Duress PIN to keep the decoy vault believable.
+     * In Master mode, accepts ONLY the Master credential.
+     */
+    suspend fun verifyVaultTabCredential(credential: String): Boolean {
+        val mode = userPreferences.verifyPinMode(credential)
+        return if (_isDecoyMode.value || VaultSession.isDecoyActive) {
+            mode == UserPreferences.PinMode.DURESS
+        } else {
+            mode == UserPreferences.PinMode.MASTER
         }
     }
 
-    fun unlockWithBiometrics(result: BiometricPrompt.AuthenticationResult, currentPin: String? = null) {
+    /**
+     * Prepares a hardware-backed decryption CryptoObject ONLY if a wrapped vault key exists.
+     */
+    fun prepareBiometricUnlockCryptoObject(onReady: (BiometricPrompt.CryptoObject?) -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val iv = userPreferences.getBiometricIv() ?: return@withContext null to null
+                try {
+                    val cipher = BiometricKeyManager.getDecryptionCipher(iv)
+                    BiometricPrompt.CryptoObject(cipher) to null
+                } catch (_: KeyPermanentlyInvalidatedException) {
+                    BiometricKeyManager.resetBiometricKey()
+                    userPreferences.clearBiometricWrappedKey()
+                    null to "Biometrics changed on this device. Unlock with your Master PIN to re-enable."
+                } catch (_: Exception) {
+                    null to "Biometric hardware key unavailable. Use your Master PIN."
+                }
+            }
+            if (result.second != null) {
+                _errorMessage.value = result.second
+            }
+            onReady(result.first)
+        }
+    }
+
+    /**
+     * Unlocks the Master Vault by cryptographically unwrapping the stored [VaultKeyMaterial]
+     * using the hardware-authenticated [BiometricPrompt.CryptoObject] cipher.
+     */
+    fun unlockWithBiometrics(result: BiometricPrompt.AuthenticationResult) {
         val cipher = result.cryptoObject?.cipher
         if (cipher == null) {
-            _errorMessage.value = "Biometric authentication failed to provide crypto object"
+            _errorMessage.value = "Biometric authentication failed to provide a cryptographic cipher."
             return
         }
 
+        if (_isAuthenticating.value) return
+        _isAuthenticating.value = true
         viewModelScope.launch {
-            val iv = userPreferences.getBiometricIv()
-            if (iv != null) {
-                val unwrappedPin = userPreferences.decryptPinWithBiometric(cipher)
-                if (unwrappedPin != null && userPreferences.verifyMasterPin(unwrappedPin)) {
+            try {
+                val material = withContext(Dispatchers.IO) {
+                    userPreferences.unwrapVaultKeyWithBiometric(cipher)
+                }
+                if (material != null) {
+                    VaultSession.unlockMaster(material)
+                    _isDecoyMode.value = false
                     _errorMessage.value = null
-                    VaultSession.markUnlocked()
+                    onMasterUnlocked?.invoke()
                     _authState.value = AuthState.Authenticated
                 } else {
-                    _errorMessage.value = "Biometric hardware key unwrapping failed"
+                    _errorMessage.value = "Biometric key unwrapping failed. Please unlock with your Master PIN."
                 }
-            } else {
-                if (currentPin != null && userPreferences.verifyMasterPin(currentPin)) {
-                    userPreferences.saveBiometricEncryptedPin(currentPin, cipher)
-                }
-                _errorMessage.value = null
-                VaultSession.markUnlocked()
-                _authState.value = AuthState.Authenticated
+            } catch (_: Exception) {
+                VaultSession.lock()
+                _errorMessage.value = "Biometric key unwrapping failed. Please unlock with your Master PIN."
+            } finally {
+                _isAuthenticating.value = false
             }
         }
     }
 
-    fun prepareBiometricCryptoObject(onReady: (BiometricPrompt.CryptoObject?) -> Unit) {
+    /**
+     * Prepares an encryption CryptoObject to wrap the currently unlocked [VaultKeyMaterial]
+     * under the hardware-backed biometric key.
+     */
+    fun prepareBiometricEnrollmentCryptoObject(onReady: (BiometricPrompt.CryptoObject?) -> Unit) {
+        if (!VaultSession.isMasterUnlocked || _isDecoyMode.value) {
+            onReady(null)
+            return
+        }
         viewModelScope.launch {
             val cryptoObject = withContext(Dispatchers.IO) {
-                try {
-                    val iv = userPreferences.getBiometricIv()
-                    val cipher = if (iv != null) {
-                        BiometricKeyManager.getDecryptionCipher(iv)
-                    } else {
-                        BiometricKeyManager.getEncryptionCipher()
-                    }
-                    BiometricPrompt.CryptoObject(cipher)
-                } catch (_: Exception) {
-                    null
-                }
+                runCatching {
+                    BiometricPrompt.CryptoObject(BiometricKeyManager.getEncryptionCipher())
+                }.getOrNull()
             }
             onReady(cryptoObject)
         }
     }
 
+    fun completeBiometricEnrollment(
+        result: BiometricPrompt.AuthenticationResult,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        val cipher = result.cryptoObject?.cipher
+        val snapshot = VaultSession.snapshotKeyMaterial()
+        if (cipher == null || snapshot == null) {
+            snapshot?.wipe()
+            _shouldPromptBiometricEnrollment.value = false
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    userPreferences.saveBiometricWrappedVaultKey(snapshot, cipher)
+                } finally {
+                    snapshot.wipe()
+                }
+            }
+            _shouldPromptBiometricEnrollment.value = false
+            onComplete(saved)
+        }
+    }
+
+    fun dismissBiometricEnrollmentPrompt() {
+        _shouldPromptBiometricEnrollment.value = false
+    }
+
+    fun requestBiometricEnrollmentPrompt() {
+        if (VaultSession.isMasterUnlocked && !_isDecoyMode.value) {
+            _shouldPromptBiometricEnrollment.value = true
+        }
+    }
+
+    private suspend fun evaluateBiometricEnrollmentPrompt() {
+        val enabled = userPreferences.isBiometricEnabled.first()
+        val hasWrapped = userPreferences.hasBiometricWrappedKey.first()
+        _shouldPromptBiometricEnrollment.value = enabled && !hasWrapped && VaultSession.isMasterUnlocked
+    }
+
     fun lock() {
-        VaultSession.isUnlocked = false
+        VaultSession.lock()
+        AppDatabase.closeDatabase()
+        _isDecoyMode.value = false
+        _shouldPromptBiometricEnrollment.value = false
+        onSessionLocked?.invoke()
         viewModelScope.launch {
             val isPinSet = userPreferences.isMasterPinSet.first()
             if (isPinSet) {
@@ -210,7 +305,6 @@ class AuthViewModel(
     }
 
     fun onAppBackgrounded() {
-        lastBackgroundTimestamp = System.currentTimeMillis()
         VaultSession.markBackgrounded()
         viewModelScope.launch {
             if (userPreferences.lockOnExit.first()) {
@@ -223,18 +317,17 @@ class AuthViewModel(
         if (_authState.value == AuthState.Authenticated) {
             viewModelScope.launch {
                 val timeoutSec = userPreferences.autoLockTimeoutSec.first()
-                if (timeoutSec > 0 && lastBackgroundTimestamp > 0) {
-                    val elapsedSec = (System.currentTimeMillis() - lastBackgroundTimestamp) / 1000
-                    if (elapsedSec >= timeoutSec) {
-                        lock()
-                    } else {
-                        VaultSession.markForegrounded()
-                    }
+                if (VaultSession.isSessionTimedOut(timeoutSec)) {
+                    lock()
                 } else {
                     VaultSession.markForegrounded()
                 }
             }
         }
+    }
+
+    fun setValidationError(message: String) {
+        _errorMessage.value = message
     }
 
     fun clearError() {

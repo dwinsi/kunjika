@@ -5,23 +5,22 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kunjika.app.core.backup.BackupManager
-import com.kunjika.app.core.pdf.RecoveryPdfManager
 import com.kunjika.app.core.security.SecurityManager
+import com.kunjika.app.core.security.VaultSession
 import com.kunjika.app.core.update.AppUpdateChecker
 import com.kunjika.app.core.update.UpdateStatus
 import com.kunjika.app.data.preferences.UserPreferences
+import com.kunjika.app.data.repository.DecryptedPasswordItem
 import com.kunjika.app.data.repository.PasswordRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 data class SecurityStatus(
     val isRooted: Boolean = false,
@@ -31,11 +30,21 @@ data class SecurityStatus(
 
 class SettingsViewModel(
     private val userPreferences: UserPreferences,
-    private val passwordRepository: PasswordRepository
+    private val exportItemsProvider: (suspend () -> List<DecryptedPasswordItem>)? = null
 ) : ViewModel() {
+
+    @Volatile
+    private var passwordRepository: PasswordRepository? = null
+
+    fun attachRepository(repository: PasswordRepository?) {
+        passwordRepository = repository
+    }
 
     val isBiometricEnabled: StateFlow<Boolean> = userPreferences.isBiometricEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    val hasBiometricWrappedKey: StateFlow<Boolean> = userPreferences.hasBiometricWrappedKey
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val lockOnExit: StateFlow<Boolean> = userPreferences.lockOnExit
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -68,10 +77,13 @@ class SettingsViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _securityStatus = MutableStateFlow(SecurityStatus())
-    val securityStatus = _securityStatus.asStateFlow()
+    val securityStatus: StateFlow<SecurityStatus> = _securityStatus.asStateFlow()
 
     private val _updateStatus = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     val updateStatus: StateFlow<UpdateStatus> = _updateStatus.asStateFlow()
+
+    private val _backupStatus = MutableStateFlow<String?>(null)
+    val backupStatus: StateFlow<String?> = _backupStatus.asStateFlow()
 
     private var appUpdateChecker: AppUpdateChecker? = null
     private var isLaunchCheckPerformed = false
@@ -81,123 +93,119 @@ class SettingsViewModel(
             _securityStatus.value = SecurityStatus(
                 isRooted = SecurityManager.isDeviceRooted(),
                 isEmulator = SecurityManager.isRunningOnEmulator(),
-                isHardwareBacked = SecurityManager.isKeyHardwareBacked("KunjikaMasterSecretKey")
+                isHardwareBacked = SecurityManager.isKeyHardwareBacked("KunjikaMasterSecretKey") ||
+                    SecurityManager.isKeyHardwareBacked("KunjikaBiometricKey")
             )
         }
     }
 
-    private val _backupStatus = MutableStateFlow<String?>(null)
-    val backupStatus: StateFlow<String?> = _backupStatus.asStateFlow()
-
     fun setBiometricEnabled(enabled: Boolean) {
+        if (VaultSession.isDecoyActive) return
         viewModelScope.launch {
             userPreferences.setBiometricEnabled(enabled)
-            passwordRepository.recordBiometricToggleBlock(enabled)
+            passwordRepository?.recordBiometricToggleBlock(enabled)
         }
     }
 
     fun setLockOnExit(enabled: Boolean) {
-        viewModelScope.launch {
-            userPreferences.setLockOnExit(enabled)
-        }
+        viewModelScope.launch { userPreferences.setLockOnExit(enabled) }
     }
 
     fun setLockVaultOnTabSelect(enabled: Boolean) {
-        viewModelScope.launch {
-            userPreferences.setLockVaultOnTabSelect(enabled)
-        }
+        viewModelScope.launch { userPreferences.setLockVaultOnTabSelect(enabled) }
     }
 
     fun setAutoLockTimeout(seconds: Int) {
-        viewModelScope.launch {
-            userPreferences.setAutoLockTimeout(seconds)
-        }
+        viewModelScope.launch { userPreferences.setAutoLockTimeout(seconds) }
     }
 
     fun setDynamicColor(enabled: Boolean) {
-        viewModelScope.launch {
-            userPreferences.setDynamicColor(enabled)
-        }
+        viewModelScope.launch { userPreferences.setDynamicColor(enabled) }
     }
 
     fun setDarkTheme(enabled: Boolean) {
-        viewModelScope.launch {
-            userPreferences.setDarkTheme(enabled)
-        }
+        viewModelScope.launch { userPreferences.setDarkTheme(enabled) }
     }
 
     fun setHasSeenGeneratorTour(hasSeen: Boolean = true) {
-        viewModelScope.launch {
-            userPreferences.setHasSeenGeneratorTour(hasSeen)
-        }
+        viewModelScope.launch { userPreferences.setHasSeenGeneratorTour(hasSeen) }
     }
 
     fun setHasSeenVaultTour(hasSeen: Boolean = true) {
-        viewModelScope.launch {
-            userPreferences.setHasSeenVaultTour(hasSeen)
-        }
+        viewModelScope.launch { userPreferences.setHasSeenVaultTour(hasSeen) }
     }
 
     fun resetFeatureTours() {
-        viewModelScope.launch {
-            userPreferences.resetFeatureTours()
-        }
+        viewModelScope.launch { userPreferences.resetFeatureTours() }
     }
 
     fun setPinHint(hint: String) {
-        viewModelScope.launch {
-            userPreferences.setPinHint(hint)
-        }
+        if (VaultSession.isDecoyActive) return
+        viewModelScope.launch { userPreferences.setPinHint(hint) }
     }
 
-    fun generateRecoveryKit(context: Context, onComplete: (File?) -> Unit) {
-        viewModelScope.launch {
-            val hint = userPreferences.pinHint.first()
-            val passphrase = userPreferences.getOrCreateDatabasePassphrase()
-            val recoveryKey = String(passphrase, Charsets.UTF_8)
-
-            RecoveryPdfManager.generateRecoveryKit(
-                context = context,
-                pinHint = hint,
-                recoveryKey = recoveryKey,
-                onComplete = { file ->
-                    onComplete(file)
-                    viewModelScope.launch {
-                        passwordRepository.recordRecoveryKitBlock()
-                        kotlinx.coroutines.delay(5 * 60 * 1000L)
-                        clearRecoveryKit(context)
-                    }
-                }
-            )
+    fun setDuressPin(pin: String, onResult: (Boolean, String) -> Unit) {
+        if (VaultSession.isDecoyActive) {
+            onResult(false, "Cannot modify Duress PIN in this session.")
+            return
         }
-    }
-
-    fun clearRecoveryKit(context: Context) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val file = File(context.cacheDir, "Kunjika_Recovery_Kit.pdf")
-            if (file.exists()) {
-                file.delete()
+        if (pin.length < UserPreferences.MIN_CREDENTIAL_LENGTH) {
+            onResult(false, "Duress PIN must be at least ${UserPreferences.MIN_CREDENTIAL_LENGTH} characters.")
+            return
+        }
+        viewModelScope.launch {
+            val saved = userPreferences.setDuressPin(pin)
+            if (saved) {
+                onResult(true, "Duress PIN configured successfully.")
+            } else {
+                onResult(false, "Duress PIN cannot match your Master PIN/Passphrase.")
             }
         }
     }
 
-    fun changeMasterPin(newPin: String) {
-        viewModelScope.launch {
-            userPreferences.setMasterPin(newPin)
-            passwordRepository.recordPinChangeBlock()
-            _backupStatus.value = "Master PIN updated successfully"
+    /**
+     * Requires verification of [currentPin] before changing the Master PIN/Passphrase.
+     * Re-wraps the vault key material under the new credential and clears stale biometric keys.
+     */
+    fun changeMasterPin(
+        currentPin: String,
+        newPin: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        if (VaultSession.isDecoyActive) {
+            onResult(false, "Current Master PIN/Passphrase is incorrect.")
+            return
         }
+        viewModelScope.launch {
+            when (val result = userPreferences.changeMasterCredential(currentPin, newPin)) {
+                UserPreferences.ChangePinResult.Success -> {
+                    passwordRepository?.recordPinChangeBlock()
+                    _backupStatus.value = "Master credential updated. Re-enroll biometrics if enabled."
+                    onResult(true, "Master credential updated successfully.")
+                }
+                is UserPreferences.ChangePinResult.Error -> {
+                    onResult(false, result.message)
+                }
+            }
+        }
+    }
+
+    private suspend fun collectItemsForExport(): List<DecryptedPasswordItem> {
+        return exportItemsProvider?.invoke()
+            ?: if (VaultSession.isDecoyActive) emptyList() else (passwordRepository?.getAllPasswords()?.first() ?: emptyList())
     }
 
     fun exportEncryptedBackup(passphrase: String, onComplete: (String) -> Unit) {
         viewModelScope.launch {
             try {
-                val items = passwordRepository.getAllPasswords().first()
+                val items = collectItemsForExport()
                 val exportJson = withContext(Dispatchers.Default) {
                     BackupManager.exportEncryptedBackup(items, passphrase)
                 }
-                passwordRepository.recordExportBackupBlock("JSON_STRING", items.size)
-                userPreferences.resetBackupTracker()
+                if (!VaultSession.isDecoyActive) {
+                    passwordRepository?.recordExportBackupBlock("JSON_STRING", items.size)
+                    userPreferences.resetBackupTracker()
+                }
                 _backupStatus.value = "Backup generated successfully (${items.size} items)"
                 onComplete(exportJson)
             } catch (e: Exception) {
@@ -207,14 +215,22 @@ class SettingsViewModel(
     }
 
     fun importEncryptedBackup(backupJson: String, passphrase: String) {
+        if (VaultSession.isDecoyActive) {
+            _backupStatus.value = "Import completed."
+            return
+        }
+        val repo = passwordRepository ?: run {
+            _backupStatus.value = "Vault must be unlocked to import backups."
+            return
+        }
         viewModelScope.launch {
             try {
                 val items = withContext(Dispatchers.Default) {
                     BackupManager.importEncryptedBackup(backupJson, passphrase)
                 }
-                passwordRepository.importBackupItems(items)
+                repo.importBackupItems(items)
                 _backupStatus.value = "Imported ${items.size} passwords successfully"
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _backupStatus.value = "Import failed. Invalid passphrase or corrupted file."
             }
         }
@@ -223,18 +239,20 @@ class SettingsViewModel(
     fun exportToFile(context: Context, uri: Uri, passphrase: String) {
         viewModelScope.launch {
             try {
-                val items = passwordRepository.getAllPasswords().first()
+                val items = collectItemsForExport()
                 val exportJson = withContext(Dispatchers.Default) {
                     BackupManager.exportEncryptedBackup(items, passphrase)
                 }
 
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        outputStream.write(exportJson.toByteArray())
+                        outputStream.write(exportJson.toByteArray(Charsets.UTF_8))
                     }
                 }
-                passwordRepository.recordExportBackupBlock("JSON_FILE", items.size)
-                userPreferences.resetBackupTracker()
+                if (!VaultSession.isDecoyActive) {
+                    passwordRepository?.recordExportBackupBlock("JSON_FILE", items.size)
+                    userPreferences.resetBackupTracker()
+                }
                 _backupStatus.value = "Backup saved to file: ${items.size} items"
             } catch (e: Exception) {
                 _backupStatus.value = "Export to file failed: ${e.localizedMessage}"
@@ -243,6 +261,14 @@ class SettingsViewModel(
     }
 
     fun importFromFile(context: Context, uri: Uri, passphrase: String) {
+        if (VaultSession.isDecoyActive) {
+            _backupStatus.value = "Import completed."
+            return
+        }
+        val repo = passwordRepository ?: run {
+            _backupStatus.value = "Vault must be unlocked to import backups."
+            return
+        }
         viewModelScope.launch {
             try {
                 val importJson = withContext(Dispatchers.IO) {
@@ -254,9 +280,9 @@ class SettingsViewModel(
                 val items = withContext(Dispatchers.Default) {
                     BackupManager.importEncryptedBackup(importJson, passphrase)
                 }
-                passwordRepository.importBackupItems(items)
+                repo.importBackupItems(items)
                 _backupStatus.value = "Imported ${items.size} passwords from file"
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _backupStatus.value = "Import from file failed. Check passphrase."
             }
         }

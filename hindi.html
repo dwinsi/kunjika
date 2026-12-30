@@ -1573,7 +1573,7 @@
                         <span class="en-term">Local-First Data Handling</span>
                     </h3>
                     <p class="concept-body">
-                        Android app manifest में <code>android.permission.INTERNET</code> permission नहीं है और Kunjika cloud sync नहीं देता। App Google Play services के जरिए Play Integrity token request कर सकता है। Bluetooth, QR, clipboard, Autofill और file export से चुना हुआ data दूसरी apps या devices तक जा सकता है।
+                        Android app manifest में <code>android.permission.INTERNET</code> permission नहीं है और Kunjika cloud sync, analytics या Play Integrity network call नहीं करता। Bluetooth, QR, clipboard, Autofill और encrypted backup से चुना हुआ data दूसरी apps या devices तक जा सकता है।
                     </p>
                 </div>
 
@@ -1736,7 +1736,7 @@
                         <ul class="step-checklist">
                             <li><strong>Autofill Service:</strong> ऐप सेटिंग्स में जाकर ऑटोफिल सक्षम करें ताकि ऐप्स में लॉगिन करते समय क्रेडेंशियल्स स्वतः भर जाएं।</li>
                             <li><strong>एन्क्रिप्टेड बैकअप:</strong> सेटिंग्स में 'Export Backup' चुनें, एक मजबूत सुरक्षा पासफ्रेज़ सेट करें और फाइल को सुरक्षित स्थान (पेनड्राइव/एसडी कार्ड) पर रखें।</li>
-                            <li><strong>नया फोन लेने पर:</strong> encrypted vault backup import करें। Local database recovery kit दूसरे device के लिए portable backup नहीं है।</li>
+                            <li><strong>नया फोन लेने पर:</strong> Argon2id + AES-256-GCM encrypted vault backup import करें और passphrase अलग सुरक्षित रखें।</li>
                         </ul>
                     </div>
                     <div class="step-frame">
@@ -1829,7 +1829,7 @@
                 <ul class="concept-bullets">
                     <li><strong>थीम चयन:</strong> ऑब्सिडियन गोल्ड (Obsidian Gold) या प्लैटिनम सिल्वर (Platinum Silver)।</li>
                     <li><strong>ऑटो-लॉक टाइमर:</strong> ऐप से बाहर जाने पर तत्काल या निर्धारित समय बाद स्वतः लॉक होना।</li>
-                    <li><strong>Encrypted backup:</strong> Passphrase-protected backup बनाएं और उसे सुरक्षित जगह रखें। Local database recovery kit दूसरे device पर restore करने का विकल्प नहीं है।</li>
+                    <li><strong>Encrypted backup:</strong> Passphrase-protected Argon2id + AES-256-GCM backup बनाएं और उसे सुरक्षित जगह रखें। v2.0.0 में unencrypted recovery PDF हटा दिया गया है।</li>
                 </ul>
             </div>
         </section>
@@ -1896,7 +1896,7 @@
                         <span class="faq-toggle-icon">+</span>
                     </div>
                     <div class="faq-content">
-                        Android app manifest में <code>INTERNET</code> permission नहीं है और Kunjika account या cloud sync नहीं देता। App Google Play services के जरिए Play Integrity token request कर सकता है। Bluetooth, QR, clipboard, Autofill और file export से चुना हुआ data दूसरे apps या devices तक जा सकता है।
+                        Android app manifest में <code>INTERNET</code> permission नहीं है और Kunjika account, cloud sync या Play Integrity network call नहीं करता। Bluetooth, QR, clipboard, Autofill और encrypted backup से चुना हुआ data दूसरे apps या devices तक जा सकता है।
                     </div>
                 </div>
 
@@ -1907,7 +1907,7 @@
                         <span class="faq-toggle-icon">+</span>
                     </div>
                     <div class="faq-content">
-                        Encrypted vault backup बनाएं और backup file तथा passphrase को सुरक्षित और अलग-अलग रखें। नए device पर restore करने के लिए encrypted backup इस्तेमाल करें। Local database recovery kit दूसरे device पर restore करने का विकल्प नहीं है।
+                        Argon2id + AES-256-GCM encrypted vault backup बनाएं और backup file तथा passphrase को सुरक्षित और अलग-अलग रखें। नए device पर restore करने के लिए यही encrypted backup इस्तेमाल करें।
                     </div>
                 </div>
 

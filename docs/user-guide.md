@@ -4,7 +4,7 @@
   <p><em>Local-first encrypted password vault for Android</em></p>
 </div>
 
-[![Version](https://img.shields.io/badge/version-1.9.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](../RELEASE_NOTES.md)
+[![Version](https://img.shields.io/badge/version-2.0.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](../RELEASE_NOTES.md)
 [![Security](https://img.shields.io/badge/design-local--first-34D399?style=flat-square&labelColor=064E3B&color=34D399)](security.md)
 [![Companion](https://img.shields.io/badge/Web%20Drop-Bluetooth%20PC%20Transfer-818CF8?style=flat-square&labelColor=07090E&color=818CF8)](https://dwinsi.github.io/kunjika/web-companion/)
 >  **Install Kunjika:** [Open the Google Play listing](https://play.google.com/store/apps/details?id=com.kunjika.app)
@@ -18,7 +18,7 @@ Welcome to **Kunjika**! If you are new to the app, this guide will help you unde
 Kunjika is local-first: it does not require an account or provide cloud synchronization. The Android app removes the `INTERNET` permission, while selected data can still leave the vault through clipboard, Autofill, exports, QR, or Bluetooth actions you initiate.
 - Web Drop uses Bluetooth after biometric approval and pairing-code confirmation. The hosted companion page and receiving computer remain part of the trust boundary.
 - Android Keystore protects key material; hardware backing depends on the device and must not be assumed.
-- No Kunjika account or cloud sync is required. The app has no analytics SDKs configured in this source; the optional Play Integrity request is handled through Google Play services.
+- No Kunjika account or cloud sync is required. The app has zero analytics, telemetry, or Play Integrity network calls configured in this source.
 
 ---
 
@@ -34,16 +34,16 @@ When you open Kunjika for the first time, getting set up takes less than a minut
 ### Step 1: Review Onboarding
 Swipe through the quick onboarding screens explaining how Kunjika keeps your credentials safe offline.
 
-### Step 2: Set Your Master PIN
-- Pick a memorable **Master PIN of at least 6 digits**.
-- Confirm your PIN.
+### Step 2: Set Your Master PIN or Passphrase
+- Choose either a **Numeric PIN** or an alphanumeric **Master Passphrase** (at least 6 characters; passphrases are recommended for stronger offline protection).
+- Confirm your credential.
 
 > [!WARNING]
-> **Keep your Master PIN safe.** It gates app access but is not the database encryption key. An encrypted export or printed database passphrase may help with recovery; the printed passphrase alone does not restore entries on a different phone.
+> **Keep your Master PIN or Passphrase safe.** In Kunjika v2.0+, your Master credential cryptographically wraps both your SQLCipher database key and field encryption key via **Argon2id**. Always keep an encrypted `.kunjika` backup and its passphrase stored safely and separately.
 
-### Step 3: Optional Biometric Unlock
-- If your device supports biometrics, you can enable biometric app access in Kunjika's settings. In the current no-saved-PIN flow, a successful prompt can open the app without verifying the Master PIN; see the security guide.
-- You can also unlock with your Master PIN. Verification can take a short moment while its key-derivation work completes.
+### Step 3: Optional Hardware Biometric Unlock
+- After unlocking with your Master credential, you can bind your vault key to Android Keystore `BIOMETRIC_STRONG` hardware authentication.
+- Future biometric unlocks cryptographically unwrap your vault key inside secure hardware (where supported). If new biometrics are enrolled on the device, unlock once with your Master credential to re-bind biometrics.
 
 ---
 
@@ -273,16 +273,16 @@ Open the [Kunjika Google Play listing](https://play.google.com/store/apps/detail
 Share honest feedback through the Play Store listing or report issues through the project support links. Do not include credentials or private backup data.
 
 ### Q: Does Kunjika sync my vault to the internet?
-Kunjika has no account or cloud-sync service, and the Android app manifest removes the `INTERNET` permission. You can still choose to copy, export, or transfer selected data. The optional Play Integrity token request uses Google Play services; see the privacy policy for details and limitations.
+Kunjika has no account or cloud-sync service, and the Android app manifest removes `INTERNET` and `ACCESS_NETWORK_STATE`. Client-only Play Integrity token requests were removed in v2.0.0. You can still choose to copy, export, autofill, or transfer selected data locally.
 
-### Q: What happens if I forget my Master PIN?
-The Master PIN is an app access gate, not the SQLCipher key. The recovery PDF contains the local database passphrase but is unencrypted and does not include the Keystore field-encryption keys; use an encrypted `.kunjika` export to migrate entries to another phone.
+### Q: What happens if I forget my Master PIN or Passphrase?
+Because Kunjika v2.0+ cryptographically wraps your SQLCipher database key and field key under your Master PIN/Passphrase (via Argon2id), nobody—including the developer—can reset it for you. Export an encrypted `.kunjika` backup regularly and store the file and backup passphrase separately so you can always restore your vault on any device.
 
 ### Q: Why can't I take screenshots inside the app?
-Kunjika enables Android's `FLAG_SECURE` to block ordinary screenshots and hide the app preview in recents. It cannot prevent a compromised OS, accessibility malware, external cameras, or every capture method.
+Kunjika enables Android's `FLAG_SECURE` to block ordinary screenshots and hide the app preview in recents, along with tapjacking protection and sensitive-accessibility flags on supported Android versions. It cannot prevent a compromised OS, external cameras, or every capture method.
 
 ### Q: What happens if I lose my phone, upgrade to a new phone, or replace a damaged device?
-Kunjika's **`.kunjika` portable backup files** are encrypted with your custom **Backup Passphrase** using **AES-256-GCM + PBKDF2**. On import, the app decrypts the export and encrypts entries using that phone's Android Keystore. Hardware backing depends on the device.
+Kunjika's **`.kunjika` portable backup files (v3)** are encrypted with your custom **Backup Passphrase** using **Argon2id + AES-256-GCM** (and remain backward compatible with legacy PBKDF2 backups). On import, the app decrypts the export and re-encrypts entries under your new device's Master-bound vault key.
 
 ### Q: How do I save my `.kunjika` backup file to a USB flash drive, SD card, or local folder?
 Go to **Settings → Encrypted Offline Backup → Save File**. Kunjika uses Android's official Storage Access Framework (SAF) file picker, allowing you to choose any storage destination—such as a USB-C flash drive, external SD card, or local download folder—completely offline without Kunjika ever needing internet permission.
@@ -291,13 +291,13 @@ Go to **Settings → Encrypted Offline Backup → Save File**. Kunjika uses Andr
 Kunjika does not currently show an automatic backup reminder. Create and verify an encrypted backup periodically, and keep its passphrase separately.
 
 ### Q: Do I need both my fingerprint and Master PIN to open the Vault?
-No. You can unlock with your Master PIN, and on supported devices you can enable biometric app access. In the current no-saved-PIN flow the biometric prompt can open the app without verifying the Master PIN. These are app-level controls; the Master PIN is not the database key, and a compromised/rooted device can bypass app-level controls.
+You unlock Kunjika with your Master PIN/Passphrase, or with hardware-bound `BIOMETRIC_STRONG` biometrics once enrolled. If **Re-authenticate on Vault Access** is enabled in Settings, opening the Vault tab prompts for dual-factor verification. Note that a rooted or compromised OS can still compromise any app running on that device.
 
 ### Q: What are "High-Security Entries" and how do they protect my sensitive accounts?
-You can mark selected accounts as **High Security**. Depending on device support and the action, revealing or copying sensitive values can require biometric re-verification. This is an additional app-level check, not protection against a compromised device.
+You can mark selected accounts as **High Security**. Revealing, copying, or quick-copying a High-Security entry enforces step-up biometric verification—with a mandatory Master PIN/Passphrase fallback when biometrics aren't available—and excludes the entry from silent Autofill.
 
 ### Q: What is the Anti-Coercion Duress PIN and how does the Decoy Vault work?
-The optional **Duress PIN** opens a decoy view with dummy entries instead of the normal vault list. This app-level feature cannot guarantee protection from a person with device access or a compromised operating system.
+The optional **Duress PIN** opens an isolated decoy view with dummy entries without ever opening your real SQLCipher database. Security Audit, Audit Ledger, Generator History, Backup Exports, and Autofill are all isolated from your real vault during a Duress session. Even so, it is an app-level feature and cannot guarantee protection from forensic analysis or a compromised operating system.
 
 ### Q: Why is there a 5-second countdown timer when I export a backup?
 The 5-second delay gives you a chance to cancel an export you did not intend to start. It is a safety prompt, not protection against someone who controls an unlocked device.
@@ -311,5 +311,5 @@ Web Drop requires a browser that supports Web Bluetooth and a platform that perm
 
 For engineers, security auditors, or curious minds:
 - **[ Technical Architecture](architecture.md)** — MVVM structure, Android Keystore, and GATT Bluetooth protocol.
-- **[ Cryptographic Security Deep-Dive](security.md)** — SQLCipher, PBKDF2 parameters, and the local signed audit chain with its limitations.
+- **[ Cryptographic Security Deep-Dive](security.md)** — SQLCipher, Argon2id parameters, Master-bound key wrapping, and the local signed audit chain with its limitations.
 - **[ Full Feature Specifications](features.md)** — Exhaustive list of all app specifications and configurations.

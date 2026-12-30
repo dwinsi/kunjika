@@ -15,14 +15,14 @@ tailrec fun Context.findActivity(): FragmentActivity? = when (this) {
 
 object BiometricAuthManager {
 
+    /**
+     * Strictly checks BIOMETRIC_STRONG (Class 3) so the UI only offers biometrics
+     * when hardware-backed CryptoObject operations are actually supported.
+     */
     fun canAuthenticate(context: Context): Boolean {
         val biometricManager = BiometricManager.from(context)
-        return when (biometricManager.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
-        )) {
-            BiometricManager.BIOMETRIC_SUCCESS -> true
-            else -> false
-        }
+        return biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
     }
 
     fun promptBiometric(

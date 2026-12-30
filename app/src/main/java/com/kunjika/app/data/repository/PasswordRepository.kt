@@ -2,6 +2,8 @@ package com.kunjika.app.data.repository
 
 import com.kunjika.app.core.blockchain.BlockchainManager
 import com.kunjika.app.core.security.KeystoreManager
+import com.kunjika.app.core.security.VaultCrypto
+import com.kunjika.app.core.security.VaultSession
 import com.kunjika.app.core.util.KLog
 import com.kunjika.app.data.local.PasswordDao
 import com.kunjika.app.data.local.PasswordEntity
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import java.util.Base64
 
 data class DecryptedPasswordItem(
     val id: Long,
@@ -42,173 +45,55 @@ class PasswordRepository(
         BlockchainManager.verifyChain(blocks)
     }
 
-    private suspend fun recordBlock(action: String, entity: PasswordEntity) {
-        val latestBlock = blockDao.getLatestBlock()
-        val previousHash = latestBlock?.let { 
-            BlockchainManager.computeHash("${it.previousHash}|${it.contentHash}|${it.action}|${it.timestamp}|${it.signature}")
-        } ?: "0"
+    private fun computeHmacMetadata(data: String): String {
+        val mac = KeystoreManager.hmacVaultMetadata(data.toByteArray(Charsets.UTF_8))
+        return Base64.getEncoder().encodeToString(mac)
+    }
 
-        val contentHash = android.util.Base64.encodeToString(
-            com.kunjika.app.core.security.KeystoreManager.hmacVaultMetadata(entity.toString().toByteArray(Charsets.UTF_8)),
-            android.util.Base64.NO_WRAP
-        )
+    private suspend fun appendSignedBlock(action: String, metadata: String) {
+        val latestBlock = blockDao.getLatestBlock()
+        val previousHash = latestBlock?.let { BlockchainManager.computeBlockLinkHash(it) } ?: "0"
+        val contentHash = computeHmacMetadata(metadata)
         val timestamp = System.currentTimeMillis()
         val signature = BlockchainManager.signBlock(previousHash, contentHash, action, timestamp)
 
-        val block = BlockEntity(
-            previousHash = previousHash,
-            contentHash = contentHash,
-            action = action,
-            timestamp = timestamp,
-            signature = signature
+        blockDao.insertBlock(
+            BlockEntity(
+                previousHash = previousHash,
+                contentHash = contentHash,
+                action = action,
+                timestamp = timestamp,
+                signature = signature
+            )
         )
-        blockDao.insertBlock(block)
+    }
+
+    private suspend fun recordBlock(action: String, entity: PasswordEntity) {
+        appendSignedBlock(action, entity.toString())
     }
 
     suspend fun recordExportBlock(action: String, itemId: Long, title: String) = withContext(Dispatchers.IO) {
-        val lastBlock = blockDao.getLatestBlock()
-        val previousHash = lastBlock?.let {
-            BlockchainManager.computeHash("${it.previousHash}|${it.contentHash}|${it.action}|${it.timestamp}|${it.signature}")
-        } ?: "0"
-
-        val contentHash = BlockchainManager.computeHash("ITEM_ID:$itemId|TITLE:$title|TIMESTAMP:${System.currentTimeMillis()}")
-        val timestamp = System.currentTimeMillis()
-        val signature = BlockchainManager.signBlock(previousHash, contentHash, action, timestamp)
-
-        val block = BlockEntity(
-            previousHash = previousHash,
-            contentHash = contentHash,
-            action = action,
-            timestamp = timestamp,
-            signature = signature
-        )
-        blockDao.insertBlock(block)
+        appendSignedBlock(action, "ITEM_ID:$itemId|TITLE:$title|TIMESTAMP:${System.currentTimeMillis()}")
     }
 
     suspend fun recordPinChangeBlock() = withContext(Dispatchers.IO) {
-        val lastBlock = blockDao.getLatestBlock()
-        val previousHash = lastBlock?.let {
-            BlockchainManager.computeHash("${it.previousHash}|${it.contentHash}|${it.action}|${it.timestamp}|${it.signature}")
-        } ?: "0"
-
-        val action = "PIN_CHANGE"
-        val timestamp = System.currentTimeMillis()
-        val contentHash = BlockchainManager.computeHash("ACTION:$action|TIMESTAMP:$timestamp")
-        val signature = BlockchainManager.signBlock(previousHash, contentHash, action, timestamp)
-
-        val block = BlockEntity(
-            previousHash = previousHash,
-            contentHash = contentHash,
-            action = action,
-            timestamp = timestamp,
-            signature = signature
-        )
-        blockDao.insertBlock(block)
+        appendSignedBlock("PIN_CHANGE", "ACTION:PIN_CHANGE|TIMESTAMP:${System.currentTimeMillis()}")
     }
 
     suspend fun recordImportBlock(source: String, itemCount: Int) = withContext(Dispatchers.IO) {
-        val lastBlock = blockDao.getLatestBlock()
-        val previousHash = lastBlock?.let {
-            BlockchainManager.computeHash("${it.previousHash}|${it.contentHash}|${it.action}|${it.timestamp}|${it.signature}")
-        } ?: "0"
-
-        val action = "VAULT_IMPORT"
-        val timestamp = System.currentTimeMillis()
-        val contentHash = BlockchainManager.computeHash("ACTION:$action|SOURCE:$source|ITEMS:$itemCount|TIMESTAMP:$timestamp")
-        val signature = BlockchainManager.signBlock(previousHash, contentHash, action, timestamp)
-
-        val block = BlockEntity(
-            previousHash = previousHash,
-            contentHash = contentHash,
-            action = action,
-            timestamp = timestamp,
-            signature = signature
-        )
-        blockDao.insertBlock(block)
+        appendSignedBlock("VAULT_IMPORT", "ACTION:VAULT_IMPORT|SOURCE:$source|ITEMS:$itemCount|TIMESTAMP:${System.currentTimeMillis()}")
     }
 
     suspend fun recordExportBackupBlock(format: String, itemCount: Int) = withContext(Dispatchers.IO) {
-        val lastBlock = blockDao.getLatestBlock()
-        val previousHash = lastBlock?.let {
-            BlockchainManager.computeHash("${it.previousHash}|${it.contentHash}|${it.action}|${it.timestamp}|${it.signature}")
-        } ?: "0"
-
-        val action = "VAULT_EXPORT"
-        val timestamp = System.currentTimeMillis()
-        val contentHash = BlockchainManager.computeHash("ACTION:$action|FORMAT:$format|ITEMS:$itemCount|TIMESTAMP:$timestamp")
-        val signature = BlockchainManager.signBlock(previousHash, contentHash, action, timestamp)
-
-        val block = BlockEntity(
-            previousHash = previousHash,
-            contentHash = contentHash,
-            action = action,
-            timestamp = timestamp,
-            signature = signature
-        )
-        blockDao.insertBlock(block)
+        appendSignedBlock("VAULT_EXPORT", "ACTION:VAULT_EXPORT|FORMAT:$format|ITEMS:$itemCount|TIMESTAMP:${System.currentTimeMillis()}")
     }
 
     suspend fun recordBiometricToggleBlock(enabled: Boolean) = withContext(Dispatchers.IO) {
-        val lastBlock = blockDao.getLatestBlock()
-        val previousHash = lastBlock?.let {
-            BlockchainManager.computeHash("${it.previousHash}|${it.contentHash}|${it.action}|${it.timestamp}|${it.signature}")
-        } ?: "0"
-
-        val action = "BIOMETRIC_TOGGLE"
-        val timestamp = System.currentTimeMillis()
-        val contentHash = BlockchainManager.computeHash("ACTION:$action|ENABLED:$enabled|TIMESTAMP:$timestamp")
-        val signature = BlockchainManager.signBlock(previousHash, contentHash, action, timestamp)
-
-        val block = BlockEntity(
-            previousHash = previousHash,
-            contentHash = contentHash,
-            action = action,
-            timestamp = timestamp,
-            signature = signature
-        )
-        blockDao.insertBlock(block)
-    }
-
-    suspend fun recordRecoveryKitBlock() = withContext(Dispatchers.IO) {
-        val lastBlock = blockDao.getLatestBlock()
-        val previousHash = lastBlock?.let {
-            BlockchainManager.computeHash("${it.previousHash}|${it.contentHash}|${it.action}|${it.timestamp}|${it.signature}")
-        } ?: "0"
-
-        val action = "RECOVERY_KIT_GENERATE"
-        val timestamp = System.currentTimeMillis()
-        val contentHash = BlockchainManager.computeHash("ACTION:$action|TIMESTAMP:$timestamp")
-        val signature = BlockchainManager.signBlock(previousHash, contentHash, action, timestamp)
-
-        val block = BlockEntity(
-            previousHash = previousHash,
-            contentHash = contentHash,
-            action = action,
-            timestamp = timestamp,
-            signature = signature
-        )
-        blockDao.insertBlock(block)
+        appendSignedBlock("BIOMETRIC_TOGGLE", "ACTION:BIOMETRIC_TOGGLE|ENABLED:$enabled|TIMESTAMP:${System.currentTimeMillis()}")
     }
 
     suspend fun recordPinCreateBlock() = withContext(Dispatchers.IO) {
-        val lastBlock = blockDao.getLatestBlock()
-        val previousHash = lastBlock?.let {
-            BlockchainManager.computeHash("${it.previousHash}|${it.contentHash}|${it.action}|${it.timestamp}|${it.signature}")
-        } ?: "0"
-
-        val action = "PIN_CREATE"
-        val timestamp = System.currentTimeMillis()
-        val contentHash = BlockchainManager.computeHash("ACTION:$action|GENESIS_SETUP|TIMESTAMP:$timestamp")
-        val signature = BlockchainManager.signBlock(previousHash, contentHash, action, timestamp)
-
-        val block = BlockEntity(
-            previousHash = previousHash,
-            contentHash = contentHash,
-            action = action,
-            timestamp = timestamp,
-            signature = signature
-        )
-        blockDao.insertBlock(block)
+        appendSignedBlock("PIN_CREATE", "ACTION:PIN_CREATE|GENESIS_SETUP|TIMESTAMP:${System.currentTimeMillis()}")
     }
 
     fun getAllPasswords(): Flow<List<DecryptedPasswordItem>> {
@@ -240,18 +125,17 @@ class PasswordRepository(
     suspend fun getPasswordsByDomain(domain: String): List<DecryptedPasswordItem> = withContext(Dispatchers.IO) {
         val requestedHost = canonicalHost(domain) ?: return@withContext emptyList()
         passwordDao.getAllPasswordsSync()
-            .filter { canonicalHost(it.websiteUrl) == requestedHost }
+            .filter { matchDomainHost(it.websiteUrl, requestedHost) }
             .map { it.toDecrypted() }
     }
 
-    private fun canonicalHost(value: String): String? {
-        return try {
-            val candidate = if (value.contains("://")) value else "https://$value"
-            val host = java.net.URI(candidate).host?.trimEnd('.')?.lowercase(java.util.Locale.ROOT) ?: return null
-            java.net.IDN.toASCII(host)
-        } catch (_: Exception) {
-            null
-        }
+    suspend fun getPasswordsForAutofill(
+        webDomain: String?,
+        packageName: String?
+    ): List<DecryptedPasswordItem> = withContext(Dispatchers.IO) {
+        val all = passwordDao.getAllPasswordsSync()
+        val matched = matchAutofillEntities(all, webDomain, packageName)
+        matched.map { it.toDecrypted() }
     }
 
     suspend fun savePassword(
@@ -267,9 +151,10 @@ class PasswordRepository(
         totpSecret: String? = null,
         isHighSecurity: Boolean = false
     ): Long = withContext(Dispatchers.IO) {
-        val encryptedPassword = KeystoreManager.encrypt(plainPassword)
-        val encryptedTotp = if (totpSecret.isNullOrEmpty()) null else KeystoreManager.encrypt(totpSecret)
-        
+        val encryptedPassword = encryptSecret(plainPassword, CONTEXT_PASSWORD)
+        val encryptedTotp = if (totpSecret.isNullOrEmpty()) null else encryptSecret(totpSecret, CONTEXT_TOTP)
+        val encryptedNotes = if (notes.isEmpty()) "" else encryptSecret(notes, CONTEXT_NOTES)
+
         val entity = PasswordEntity(
             id = id,
             title = title,
@@ -277,7 +162,7 @@ class PasswordRepository(
             encryptedPassword = encryptedPassword,
             websiteUrl = websiteUrl,
             category = category,
-            notes = notes,
+            notes = encryptedNotes,
             createdAt = if (id == 0L) System.currentTimeMillis() else (passwordDao.getPasswordById(id)?.createdAt ?: System.currentTimeMillis()),
             updatedAt = System.currentTimeMillis(),
             isFavorite = isFavorite,
@@ -294,14 +179,14 @@ class PasswordRepository(
         rowId
     }
 
-    suspend fun toggleFavorite(item: DecryptedPasswordItem) {
-        val entity = passwordDao.getPasswordById(item.id) ?: return
+    suspend fun toggleFavorite(item: DecryptedPasswordItem) = withContext(Dispatchers.IO) {
+        val entity = passwordDao.getPasswordById(item.id) ?: return@withContext
         val updated = entity.copy(isFavorite = !entity.isFavorite, updatedAt = System.currentTimeMillis())
         passwordDao.updatePassword(updated)
         recordBlock("UPDATE", updated)
     }
 
-    suspend fun deletePassword(id: Long) {
+    suspend fun deletePassword(id: Long) = withContext(Dispatchers.IO) {
         val entity = passwordDao.getPasswordById(id)
         if (entity != null) {
             passwordDao.deletePasswordById(id)
@@ -309,18 +194,11 @@ class PasswordRepository(
         }
     }
 
-    suspend fun getRawEntities(): List<PasswordEntity> {
-        return passwordDao.getAllPasswordsSync()
-    }
-
-    suspend fun importRawEntities(entities: List<PasswordEntity>) {
-        passwordDao.insertPasswords(entities)
-    }
-
     suspend fun importBackupItems(items: List<DecryptedPasswordItem>) = withContext(Dispatchers.IO) {
         val entities = items.map { item ->
-            val encryptedPassword = KeystoreManager.encrypt(item.plaintextPassword)
-            val encryptedTotp = if (item.totpSecret.isNullOrEmpty()) null else KeystoreManager.encrypt(item.totpSecret)
+            val encryptedPassword = encryptSecret(item.plaintextPassword, CONTEXT_PASSWORD)
+            val encryptedTotp = if (item.totpSecret.isNullOrEmpty()) null else encryptSecret(item.totpSecret, CONTEXT_TOTP)
+            val encryptedNotes = if (item.notes.isEmpty()) "" else encryptSecret(item.notes, CONTEXT_NOTES)
             PasswordEntity(
                 id = 0L,
                 title = item.title,
@@ -328,7 +206,7 @@ class PasswordRepository(
                 encryptedPassword = encryptedPassword,
                 websiteUrl = item.websiteUrl,
                 category = item.category,
-                notes = item.notes,
+                notes = encryptedNotes,
                 createdAt = item.createdAt,
                 updatedAt = System.currentTimeMillis(),
                 isFavorite = item.isFavorite,
@@ -341,21 +219,60 @@ class PasswordRepository(
         recordImportBlock("PORTABLE_BACKUP", entities.size)
     }
 
+    private fun encryptSecret(plainText: String, context: String): String {
+        if (plainText.isEmpty()) return ""
+        val fieldKey = VaultSession.copyFieldKey()
+        return if (fieldKey != null) {
+            try {
+                VaultCrypto.encryptField(plainText, fieldKey, context)
+            } finally {
+                fieldKey.fill(0)
+            }
+        } else {
+            throw IllegalStateException("Cannot encrypt secret without an unlocked Master vault session")
+        }
+    }
+
+    private fun decryptSecret(stored: String, context: String, allowLegacyPlaintext: Boolean): String {
+        if (stored.isEmpty()) return ""
+        if (VaultCrypto.isV2FieldCiphertext(stored)) {
+            val fieldKey = VaultSession.copyFieldKey()
+                ?: throw IllegalStateException("Vault field key unavailable")
+            return try {
+                VaultCrypto.decryptField(stored, fieldKey, context)
+            } finally {
+                fieldKey.fill(0)
+            }
+        }
+        // Legacy v1/v1.9 Keystore-encrypted format ("iv]ciphertext")
+        if (stored.contains("]")) {
+            return KeystoreManager.decrypt(stored)
+        }
+        return if (allowLegacyPlaintext) stored else throw IllegalArgumentException("Unrecognized ciphertext format")
+    }
+
     private fun PasswordEntity.toDecrypted(): DecryptedPasswordItem {
         val decryptedTotp = try {
-            if (totpSecret.isNullOrEmpty()) null 
-            else if (totpSecret.contains("]")) KeystoreManager.decrypt(totpSecret)
-            else totpSecret // Fallback for old plaintext secrets
+            if (totpSecret.isNullOrEmpty()) null
+            else decryptSecret(totpSecret, CONTEXT_TOTP, allowLegacyPlaintext = true)
         } catch (e: Exception) {
             KLog.w("Failed to decrypt TOTP secret for password ID $id: ${e.message}")
-            null // Return null on decryption failure to prevent exposing raw ciphertext
+            null
         }
 
         val decryptedPassword = try {
-            KeystoreManager.decrypt(encryptedPassword)
+            decryptSecret(encryptedPassword, CONTEXT_PASSWORD, allowLegacyPlaintext = false)
         } catch (e: Exception) {
             KLog.e("Failed to decrypt password for ID $id", e)
             "[Decryption Error]"
+        }
+
+        val decryptedNotes = try {
+            if (notes.isEmpty()) ""
+            else decryptSecret(notes, CONTEXT_NOTES, allowLegacyPlaintext = true)
+        } catch (e: Exception) {
+            KLog.w("Failed to decrypt notes for password ID $id: ${e.message}")
+            ""
         }
 
         return DecryptedPasswordItem(
@@ -365,7 +282,7 @@ class PasswordRepository(
             plaintextPassword = decryptedPassword,
             websiteUrl = websiteUrl,
             category = category,
-            notes = notes,
+            notes = decryptedNotes,
             createdAt = createdAt,
             updatedAt = updatedAt,
             isFavorite = isFavorite,
@@ -373,5 +290,74 @@ class PasswordRepository(
             totpSecret = decryptedTotp,
             isHighSecurity = isHighSecurity
         )
+    }
+
+    companion object {
+        private const val CONTEXT_PASSWORD = "password"
+        private const val CONTEXT_TOTP = "totp"
+        private const val CONTEXT_NOTES = "notes"
+
+        private val GENERIC_PACKAGE_SEGMENTS = setOf(
+            "com", "org", "net", "io", "co", "app", "android", "mobile", "client",
+            "mediaclient", "lite", "pro", "free", "beta", "dev", "www", "m", "in", "uk", "us"
+        )
+
+        internal fun canonicalHost(value: String): String? {
+            if (value.isBlank()) return null
+            if (value.startsWith("androidapp://", ignoreCase = true)) return null
+            return try {
+                val candidate = if (value.contains("://")) value else "https://$value"
+                val host = java.net.URI(candidate).host?.trimEnd('.')?.lowercase(java.util.Locale.ROOT) ?: return null
+                java.net.IDN.toASCII(host).removePrefix("www.")
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        internal fun matchDomainHost(storedUrl: String, requestedHost: String): Boolean {
+            val storedHost = canonicalHost(storedUrl) ?: return false
+            return storedHost == requestedHost ||
+                storedHost.endsWith(".$requestedHost") ||
+                requestedHost.endsWith(".$storedHost")
+        }
+
+        internal fun extractPackageTokens(packageName: String): Set<String> {
+            return packageName.lowercase(java.util.Locale.ROOT)
+                .split(".")
+                .filter { it.length >= 3 && it !in GENERIC_PACKAGE_SEGMENTS }
+                .toSet()
+        }
+
+        internal fun matchAutofillEntities(
+            entities: List<PasswordEntity>,
+            webDomain: String?,
+            packageName: String?
+        ): List<PasswordEntity> {
+            val requestedHost = webDomain?.let { canonicalHost(it) }
+            if (requestedHost != null) {
+                return entities.filter { matchDomainHost(it.websiteUrl, requestedHost) }
+            }
+
+            val pkg = packageName?.trim()?.lowercase(java.util.Locale.ROOT)?.takeIf { it.isNotEmpty() }
+                ?: return emptyList()
+            val androidAppUri = "androidapp://$pkg"
+            val exactPackageMatches = entities.filter {
+                it.websiteUrl.equals(androidAppUri, ignoreCase = true) ||
+                    it.websiteUrl.equals(pkg, ignoreCase = true)
+            }
+            if (exactPackageMatches.isNotEmpty()) return exactPackageMatches
+
+            val tokens = extractPackageTokens(pkg)
+            if (tokens.isEmpty()) return emptyList()
+
+            return entities.filter { entity ->
+                val storedHost = canonicalHost(entity.websiteUrl)
+                val hostLabels = storedHost?.split(".")?.filter { it.length >= 3 && it !in GENERIC_PACKAGE_SEGMENTS }?.toSet() ?: emptySet()
+                val titleNormalized = entity.title.lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+                tokens.any { token ->
+                    token in hostLabels || titleNormalized == token
+                }
+            }
+        }
     }
 }

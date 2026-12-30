@@ -1,12 +1,12 @@
 #  Privacy Policy for Kunjika
 
-[![Version](https://img.shields.io/badge/version-1.9.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](RELEASE_NOTES.md)
+[![Version](https://img.shields.io/badge/version-2.0.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](RELEASE_NOTES.md)
 [![Theme](https://img.shields.io/badge/theme-Obsidian%20Gold%20%26%20Midnight%20Indigo-F59E0B?style=flat-square&labelColor=1E1B4B&color=F59E0B)](docs/features.md)
 [![Privacy](https://img.shields.io/badge/privacy-Local--First-34D399?style=flat-square&labelColor=064E3B&color=34D399)](PRIVACY_POLICY.md)
 [![Telemetry](https://img.shields.io/badge/telemetry-0%25%20Trackers-818CF8?style=flat-square&labelColor=1E1B4B&color=818CF8)](PRIVACY_POLICY.md)
 
 **Effective Date: August 26, 2026**  
-**Last Updated: October 19, 2026 (source version 1.9.0, version code 19)**
+**Last Updated: December 30, 2026 (source version 2.0.0, version code 20)**
 
 Kunjika is a local-first password manager. The Android app removes the `INTERNET` permission and does not operate cloud accounts or sync servers. Bluetooth, QR transfers, operating-system integrations, and any receiving device are explicit local data-sharing paths.
 
@@ -21,9 +21,10 @@ Kunjika does not operate an account, analytics, or cloud-sync service. Vault con
 ---
 
 ### 2. Cryptographic Protection of Your Data
-Vault protection uses SQLCipher and Android Keystore, with additional AES-GCM encryption for password and TOTP-secret fields. Hardware backing is device-dependent:
-- **At Rest**: Password and TOTP-secret fields use AES-256-GCM with Android Keystore keys. The database uses SQLCipher with a random passphrase wrapped by Android Keystore. Other metadata is protected by database encryption, not separately field-encrypted. Hardware backing varies by device. The Master PIN is an app access gate, not the SQLCipher key.
-- **Biometric App Access**: The app can request authentication through Android `BiometricPrompt`. If an encrypted PIN payload exists, the app attempts to unwrap and verify it. With no saved payload, the current UI can mark the app authenticated after the biometric prompt without verifying the Master PIN. This is an app access convenience, not a guarantee against device or app-process compromise.
+Vault protection uses SQLCipher and field-level AES-256-GCM encryption bound to your Master PIN or Passphrase via **Argon2id**. Hardware backing is device-dependent:
+- **At Rest**: SQLCipher and field-level AES-256-GCM encryption (for passwords, TOTP secrets, vault notes, and generator history) use random 256-bit keys (`VaultKeyMaterial`) wrapped under your Master PIN/Passphrase via Argon2id. The database is opened only after Master authentication and closed with in-memory keys zeroized on lock.
+- **Biometric App Access**: Kunjika requires `BIOMETRIC_STRONG` (Class 3) hardware authentication. Once enrolled after a Master unlock, Android Keystore wraps a copy of `VaultKeyMaterial` so future biometric unlocks cryptographically decrypt the vault key via `BiometricPrompt.CryptoObject`. Hardware backing depends on the device.
+- **Portable Encrypted Backups**: Encrypted with **Argon2id** + AES-256-GCM (format v3, AAD-bound) using your custom backup passphrase (12+ characters), with backward-compatible import for legacy PBKDF2 backups.
 - **In Transit (Offline Sync & Web Drop)**:
   - **Phone-to-Phone QR Sync**: Encrypted using AES-256-GCM with a PBKDF2-HMAC-SHA-256-derived key (600,000 iterations) and a random 16-digit transfer code. The app displays the QR and code in separate views. Protect both from photographs and observers.
   - **Phone-to-PC Web Drop**: AES-256-GCM keys are derived through transcript-bound HKDF-SHA-256 from ephemeral P-256 ECDH over BLE. The user must compare a six-digit code on both screens and approve the transfer. Use only a trusted browser and computer.
@@ -41,7 +42,7 @@ Kunjika requests only the minimal local permissions required for security and co
 ---
 
 ### 4. Device and App Integrity Checks
-Kunjika includes root and emulator heuristics and can request a token through the **Google Play Integrity API**. The app has no backend to verify that token, so the feature does not provide a server-validated integrity verdict. These checks are advisory and cannot guarantee that a device or app process is uncompromised.
+Kunjika performs purely local root, emulator, and Android Keystore security-level diagnostics with zero network communication (client-only Google Play Integrity token requests were removed in v2.0.0). These checks are advisory and cannot guarantee that a device or app process is uncompromised.
 
 ---
 

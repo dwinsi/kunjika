@@ -1,6 +1,6 @@
 #  Kunjika Features
 
-[![Version](https://img.shields.io/badge/version-1.9.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](../RELEASE_NOTES.md)
+[![Version](https://img.shields.io/badge/version-2.0.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](../RELEASE_NOTES.md)
 [![Theme](https://img.shields.io/badge/theme-Obsidian%20Gold%20%26%20Midnight%20Indigo-F59E0B?style=flat-square&labelColor=1E1B4B&color=F59E0B)](features.md)
 [![Generator](https://img.shields.io/badge/generator-4--in--1%20Smart%20Engine-818CF8?style=flat-square&labelColor=1E1B4B&color=818CF8)](features.md)
 [![Sync](https://img.shields.io/badge/sync-Offline%20Web%20Drop-34D399?style=flat-square&labelColor=064E3B&color=34D399)](features.md)
@@ -33,10 +33,10 @@ Kunjika features an intelligent, multi-mode cryptographic generator designed for
 ---
 
 ### 2. The Secure Vault
-- **Encrypted Storage**: SQLCipher encrypts the database. Password and TOTP-secret fields also use AES-GCM with Android Keystore keys; metadata is protected by the database encryption, not separately field-encrypted.
+- **Master-Bound Encrypted Storage**: SQLCipher encrypts the database using a random 256-bit passphrase wrapped under your Master PIN/Passphrase via **Argon2id**. Password, TOTP-secret, **and notes** fields also use AAD-bound AES-256-GCM field encryption (`VaultCrypto`).
 - **Built-In TOTP Authenticator**: Integrated two-factor authenticator displaying animated circular countdown timers without needing external apps like Google Authenticator.
-- **Categorization & Filtering**: Organize credentials by **Personal**, **Work**, **Finance**, and **Social** with instant search, favorite pinning, and credential strength indicators.
-- **Notes**: Add notes to a vault entry. Notes are stored as database fields and protected by SQLCipher database encryption, not separately encrypted at the field level.
+- **Categorization & Filtering**: Organize credentials by **Personal**, **Work**, **Finance**, **Social**, **Streaming**, and **Other** with instant search, favorite pinning, and credential strength indicators.
+- **Encrypted Notes & High-Security Entries**: Vault notes are field-encrypted alongside passwords and TOTP secrets. Entries marked **High Security** enforce biometric or Master credential step-up verification before reveal/copy and are excluded from silent Autofill.
 
 ---
 
@@ -153,8 +153,7 @@ The Security Audit suite provides proactive threat detection and integrity analy
 - **Real-Time Root Detection**: Deep checks for `su` binaries across system paths (`/sbin/su`, `/system/xbin/su`, `/data/local/su`), `test-keys` OS builds, and execution probe verification.
 - **Emulator Environment Detection**: Heuristic detection of emulated virtual machines (goldfish/ranchu hardware, generic build props, QEMU signatures).
 - **Keystore Security Level**: Reports Android's declared security level (software, TEE, or StrongBox when available); this is not independent attestation.
-- **Google Play Integrity API**: The client can request a token; a trusted verdict requires a backend to verify it.
-- **Signed Audit Chain**: One-tap chain validation detects some changes but cannot reliably detect complete deletion, tail truncation, or app compromise.
+- **Signed Audit Chain**: One-tap chain validation with consistent Keystore HMAC digests detects some changes, though it cannot reliably detect complete deletion, tail truncation, or app compromise.
 
 ---
 
@@ -172,24 +171,26 @@ The Security Audit suite provides proactive threat detection and integrity analy
 ---
 
 ### 7. System Integration & Access Control
-- **Biometric App Access**: Android `BiometricPrompt` can authorize app access. The current UI does not supply the Master PIN when creating a saved biometric PIN payload; on that path, a successful prompt can open the app without verifying the Master PIN. See the security guide. Hardware backing varies by device.
-- **Native Android Autofill**: Integrated Autofill framework support for autofilling apps and websites.
-- **Screen Capture Mitigation**: App-wide `FLAG_SECURE` blocks ordinary screenshots and hides the app preview in recents on Android. It cannot block every capture method or a compromised OS.
-- **Local Database Passphrase PDF**: Generate an unencrypted copy of the local SQLCipher passphrase. It does not restore field-encrypted entries on a new device; use an encrypted vault export for migration.
+- **Master PIN / Passphrase & Hardware Biometrics**: Supports numeric PINs or full alphanumeric Master Passphrases (6+ characters) protected with **Argon2id**. Optional `BIOMETRIC_STRONG` (Class 3) biometric unlock cryptographically unwraps the vault key via Android Keystore `CryptoObject`. Changing the Master credential requires verifying the current credential.
+- **Strict Anti-Coercion Duress Mode**: Entering the Duress PIN never opens the real SQLCipher database and isolates Vault, Audit, Ledger, Generator History, Backup Exports, and Autofill from real credentials.
+- **Upgraded Native Android Autofill**: Supports web domain matching, native Android `packageName` matching, locked-vault unlock trampoline (`AutofillAuthActivity`), and `SaveInfo` / `onSaveRequest` to save new logins.
+- **Screen Capture & Accessibility Mitigation**: App-wide `FLAG_SECURE`, tapjacking touch filtering (`filterTouchesWhenObscured`), and `ACCESSIBILITY_DATA_SENSITIVE_YES` (Android 14+).
+- **Argon2id Encrypted Offline Backups (v3)**: Portable `.kunjika` JSON backups encrypted with Argon2id + AES-256-GCM (AAD-bound, backward compatible with legacy v1/v2 PBKDF2 backups). Unencrypted local database key PDFs were removed in v2.0.0.
 
 ---
 
 ##  Feature Roadmap
 - [x] TOTP Authenticator & Generator
-- [x] Persistent Generation History
-- [x] Local signed audit chain
+- [x] Encrypted Generation History
+- [x] Local signed audit chain (consistent HMAC digests)
 - [x] Encrypted QR Sync (Phone-to-Phone)
 - [x] Direct Web Drop (Web Bluetooth + transcript-based pairing confirmation)
-- [x] PBKDF2 PIN Hashing (600,000 iterations for newly set PINs)
-- [x] Optional biometric app access through Android `BiometricPrompt`; see the documented no-saved-PIN limitation
-- [x] Google Play Integrity API Integration
+- [x] Argon2id Master PIN / Passphrase KDF & Master-Bound Vault Key Wrapping
+- [x] Hardware-verified `BIOMETRIC_STRONG` `CryptoObject` vault key unwrapping
+- [x] Strict Duress / Decoy Vault isolation & enforced High-Security step-up auth
+- [x] Native Android Autofill (web domains, app packages, locked-vault auth, save support)
 - [x] Obsidian Gold & Platinum Dual-Theme System
-- [x] Real-Time Root & Emulator Detection
+- [x] Real-Time Local Root & Emulator Detection
 - [ ] Multi-Vault Separation
 - [ ] Secure Notes File Attachment
 - [ ] Dedicated Desktop Browser Extension

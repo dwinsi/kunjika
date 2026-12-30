@@ -17,11 +17,11 @@
     <fields>;
 }
 
-# ML Kit / CameraX / Play Integrity / Biometric / Security Crypto ship their own
-# consumer ProGuard rules, so broad -keep rules are no longer needed.
+# ML Kit / CameraX / Biometric ship their own consumer ProGuard rules.
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
 -dontwarn androidx.camera.**
+-dontwarn org.bouncycastle.**
 
 # Ensure no logging reaches production via R8 stripping
 -assumenosideeffects class android.util.Log {

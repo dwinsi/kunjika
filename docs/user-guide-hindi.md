@@ -5,7 +5,7 @@
   <p> <strong><a href="https://dwinsi.github.io/kunjika/hindi.html"> इंटरैक्टिव हिंदी वेब पेज खोलें (Interactive Web Page)</a></strong></p>
 </div>
 
-[![Version](https://img.shields.io/badge/version-1.9.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](../RELEASE_NOTES.md)
+[![Version](https://img.shields.io/badge/version-2.0.0-F59E0B?style=flat-square&labelColor=07090E&color=F59E0B)](../RELEASE_NOTES.md)
 [![Security](https://img.shields.io/badge/डिज़ाइन-Local--First-34D399?style=flat-square&labelColor=064E3B&color=34D399)](security.md)
 [![Companion](https://img.shields.io/badge/Web%20Drop-बिना%20इंटरनेट%20PC%20ट्रांसफर-818CF8?style=flat-square&labelColor=07090E&color=818CF8)](https://dwinsi.github.io/kunjika/web-companion/)
 
@@ -150,7 +150,7 @@ TOTP code password के अतिरिक्त एक सुरक्षा 
 नहीं। Kunjika account या cloud sync नहीं देता और Android manifest में `INTERNET` permission हटाई गई है। चुनी हुई जानकारी clipboard, Autofill, backup, QR या Bluetooth से share हो सकती है। Optional Play Integrity token request Google Play services के माध्यम से होता है।
 
 ### 2. यदि मेरा फोन खो जाए, खराब हो जाए या मैं नया फोन खरीदूँ, तो क्या मैं अपने पासवर्ड नए फोन में वापस पा सकता हूँ?
-यदि आपने पहले से encrypted `.kunjika` backup बनाया है, तो उसे नए फोन पर import करने के लिए वही backup passphrase चाहिए। Backup और passphrase अलग-अलग सुरक्षित रखें। केवल स्थानीय database recovery PDF नए फोन पर entries restore नहीं करती।
+यदि आपने पहले से encrypted `.kunjika` backup (Argon2id + AES-256-GCM) बनाया है, तो उसे नए फोन पर import करने के लिए वही backup passphrase चाहिए। Backup और passphrase अलग-अलग सुरक्षित रखें। v2.0.0 में unencrypted recovery PDF हटा दिया गया है।
 
 ### 3. मैं अपनी बैकअप `.kunjika` फाइल पेनड्राइव (USB), SD कार्ड या लोकल फोल्डर में कैसे सेव करूँ?
 ऐप की **सेटिंग्स → Encrypted Offline Backup → Save File** पर टैप करें। कुंजिका एंड्रॉयड के ऑफिशियल स्टोरेज पिकर (SAF) का इस्तेमाल करता है, जिससे आप पेनड्राइव, SD कार्ड या कंप्यूटर में बिना इंटरनेट के सीधे फाइल सेव कर सकते हैं।
@@ -158,14 +158,14 @@ TOTP code password के अतिरिक्त एक सुरक्षा 
 ### 4. क्या कुंजिका मुझे बैकअप लेने की याद दिलाता है?
 अभी app कोई automatic backup reminder नहीं दिखाता। समय-समय पर encrypted backup बनाएं और उसे restore करने के लिए passphrase अलग से सुरक्षित रखें।
 
-### 5. वॉल्ट खोलने के लिए फिंगरप्रिंट और मास्टर पिन दोनों (PIN + Fingerprint) की आवश्यकता क्यों होती है?
-Kunjika में Master PIN और वैकल्पिक biometric app access हैं। मौजूदा no-saved-PIN flow में biometric prompt के बाद app खुल सकता है, भले Master PIN verify न हुआ हो। ये app-level controls हैं; compromised या rooted device पर इन्हें bypass किया जा सकता है।
+### 5. वॉल्ट खोलने के लिए फिंगरप्रिंट और मास्टर पिन (PIN/Passphrase + Fingerprint) कैसे काम करते हैं?
+Kunjika v2.0+ में आपका Master PIN या Passphrase **Argon2id** से आपके vault key को सुरक्षित करता है। Biometric unlock सक्षम करने पर `BIOMETRIC_STRONG` Android Keystore hardware key से vault key cryptographically unwrap होता है।
 
 ### 6. "High-Security Entries" (हाई-सिक्योरिटी खाते) क्या हैं और ये मेरे बैंक खाते को कैसे सुरक्षित रखते हैं?
-आप चुने हुए entries को **High-Security** mark कर सकते हैं। Device support और action के अनुसार password दिखाने या copy करने के लिए biometric re-verification मांगा जा सकता है। यह अतिरिक्त app-level check है, compromised device से सुरक्षा की guarantee नहीं।
+आप चुने हुए entries को **High-Security** mark कर सकते हैं। ऐसे खाते का password देखने या copy करने पर biometric (या Master PIN/Passphrase fallback) सत्यापन अनिवार्य होता है, और ये silent Autofill में नहीं भरे जाते।
 
 ### 7. एंटी-कोएर्शन (Duress PIN) क्या है और यदि कोई मुझसे जबर्दस्ती ऐप खुलवाए तो Decoy Vault मेरी सुरक्षा कैसे करता है?
-वैकल्पिक **Duress PIN** डालने पर सामान्य vault list की जगह dummy entries वाला decoy view खुलता है। यह app-level सुविधा है और device तक पहुंच रखने वाले व्यक्ति या compromised operating system से सुरक्षा की guarantee नहीं देती।
+वैकल्पिक **Duress PIN** डालने पर असली SQLCipher database खोले बिना केवल dummy entries वाला decoy vault खुलता है; Autofill, Security Audit, Audit Ledger और Backup Export से असली डेटा पूरी तरह अलग रहता है। फिर भी यह app-level सुविधा है और compromised operating system या forensic जांच से पूर्ण सुरक्षा की guarantee नहीं देती।
 
 ### 8. बैकअप एक्सपोर्ट करते समय 5-सेकंड की उल्टी गिनती (काउंटडाउन) क्यों चलती है?
 यह 5-सेकंड की देरी आपको अनचाहे export को cancel करने का समय देती है। यह unlocked device को नियंत्रित करने वाले व्यक्ति से सुरक्षा की guarantee नहीं है।

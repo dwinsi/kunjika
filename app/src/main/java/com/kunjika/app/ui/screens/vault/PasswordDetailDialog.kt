@@ -56,6 +56,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.kunjika.app.ui.components.CustomTextField
+import com.kunjika.app.ui.viewmodel.AuthViewModel
+import kotlinx.coroutines.launch
 import com.kunjika.app.core.generator.PasswordStrengthEvaluator
 import com.kunjika.app.ui.components.AntiMoireBackground
 import com.kunjika.app.ui.components.AntiMoireText
@@ -77,6 +86,7 @@ import java.util.Locale
 @Composable
 fun PasswordDetailDialog(
     item: DecryptedPasswordItem,
+    authViewModel: AuthViewModel? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -84,10 +94,15 @@ fun PasswordDetailDialog(
     onRecordAudit: ((action: String, itemId: Long, title: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var isPasswordVisible by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
     var showWebDropDialog by remember { mutableStateOf(false) }
+    var pendingStepUpAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var stepUpPinInput by remember { mutableStateOf("") }
+    var stepUpPinError by remember { mutableStateOf<String?>(null) }
+    var isVerifyingStepUp by remember { mutableStateOf(false) }
 
     val privacyAngle = rememberPrivacyAngleState(isActive = isPasswordVisible)
 
@@ -121,17 +136,30 @@ fun PasswordDetailDialog(
     val dateFormatter = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault())
 
     fun requestBiometricToReveal(onSuccess: () -> Unit) {
+        if (!item.isHighSecurity) {
+            onSuccess()
+            return
+        }
         val activity = context.findActivity()
         if (activity != null && BiometricAuthManager.canAuthenticate(context)) {
             BiometricAuthManager.promptBiometric(
                 activity = activity,
-                title = "Biometric Re-Verification",
-                subtitle = "Authenticate to reveal/copy secret for ${item.title}",
+                title = "High-Security Verification",
+                subtitle = "Authenticate to reveal or copy secret for ${item.title}",
+                negativeButtonText = "Use Master PIN",
                 onSuccess = { onSuccess() },
-                onError = { err -> Toast.makeText(context, err, Toast.LENGTH_SHORT).show() }
+                onError = {
+                    // Fall back to Master PIN/Passphrase verification rather than bypassing
+                    stepUpPinInput = ""
+                    stepUpPinError = null
+                    pendingStepUpAction = onSuccess
+                }
             )
         } else {
-            onSuccess()
+            // Require Master PIN/Passphrase step-up when biometrics are unavailable
+            stepUpPinInput = ""
+            stepUpPinError = null
+            pendingStepUpAction = onSuccess
         }
     }
 
@@ -165,9 +193,9 @@ fun PasswordDetailDialog(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = item.category,
+                            text = if (item.isHighSecurity) "${item.category} • High Security" else item.category,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (item.isHighSecurity) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -496,6 +524,89 @@ fun PasswordDetailDialog(
             onDismiss = { showWebDropDialog = false },
             onRecordAudit = { action, itemId, title ->
                 onRecordAudit?.invoke(action, itemId, title)
+            }
+        )
+    }
+
+    if (pendingStepUpAction != null) {
+        fun verifyStepUp() {
+            if (isVerifyingStepUp) return
+            isVerifyingStepUp = true
+            scope.launch {
+                try {
+                    val verified = authViewModel?.verifyVaultTabCredential(stepUpPinInput) == true
+                    if (verified) {
+                        val action = pendingStepUpAction
+                        pendingStepUpAction = null
+                        stepUpPinInput = ""
+                        stepUpPinError = null
+                        action?.invoke()
+                    } else {
+                        stepUpPinError = "Incorrect Master PIN or Passphrase"
+                    }
+                } finally {
+                    isVerifyingStepUp = false
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = {
+                pendingStepUpAction = null
+                stepUpPinInput = ""
+                stepUpPinError = null
+            },
+            title = { Text("High-Security Verification", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        text = "Enter your Master PIN or Passphrase to access '${item.title}'.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    CustomTextField(
+                        value = stepUpPinInput,
+                        onValueChange = {
+                            stepUpPinInput = it
+                            stepUpPinError = null
+                        },
+                        label = "Master PIN / Passphrase",
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { verifyStepUp() })
+                    )
+                    if (stepUpPinError != null) {
+                        Text(
+                            text = stepUpPinError!!,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { verifyStepUp() },
+                    enabled = !isVerifyingStepUp && stepUpPinInput.isNotEmpty()
+                ) {
+                    Text(if (isVerifyingStepUp) "Verifying…" else "Verify")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingStepUpAction = null
+                        stepUpPinInput = ""
+                        stepUpPinError = null
+                    }
+                ) {
+                    Text("Cancel")
+                }
             }
         )
     }
